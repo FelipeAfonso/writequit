@@ -2,21 +2,20 @@
  * Server-side Convex utilities for SSR data preloading.
  *
  * Uses ConvexHttpClient to make one-shot queries from SvelteKit
- * server load functions, authenticated via the JWT cookie.
+ * server load functions, authenticated via the session in locals
+ * (resolved — and refreshed if needed — by hooks.server.ts).
  */
 import { ConvexHttpClient } from 'convex/browser';
 import { PUBLIC_CONVEX_URL } from '$env/static/public';
-import { JWT_COOKIE_NAME } from '$lib/auth';
-import type { Cookies } from '@sveltejs/kit';
 
 /**
  * Create an authenticated ConvexHttpClient for server-side queries.
- * Returns null if no auth token is available (user not logged in).
+ * Returns null if no auth session is available (user not logged in).
  */
 export function createServerConvexClient(
-	cookies: Cookies
+	locals: App.Locals
 ): ConvexHttpClient | null {
-	const token = cookies.get(JWT_COOKIE_NAME);
+	const token = locals.auth?.accessToken;
 	if (!token) return null;
 
 	const client = new ConvexHttpClient(PUBLIC_CONVEX_URL);

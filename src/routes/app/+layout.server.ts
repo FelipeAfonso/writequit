@@ -1,9 +1,14 @@
+import { redirect } from '@sveltejs/kit';
 import { createServerConvexClient } from '$lib/server/convex';
 import { api } from '$convex/_generated/api';
 import type { LayoutServerLoad } from './$types';
 
-export const load: LayoutServerLoad = async ({ cookies }) => {
-	const client = createServerConvexClient(cookies);
+export const load: LayoutServerLoad = async ({ locals }) => {
+	if (!locals.auth) {
+		redirect(302, '/');
+	}
+
+	const client = createServerConvexClient(locals);
 	if (!client) {
 		return { preloaded: {} };
 	}

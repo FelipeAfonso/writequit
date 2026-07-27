@@ -2,8 +2,8 @@ import { createServerConvexClient } from '$lib/server/convex';
 import { api } from '$convex/_generated/api';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ cookies, url }) => {
-	const client = createServerConvexClient(cookies);
+export const load: PageServerLoad = async ({ locals, url }) => {
+	const client = createServerConvexClient(locals);
 	const searchQuery = url.searchParams.get('q') || '';
 
 	if (!client) {
