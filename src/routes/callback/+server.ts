@@ -1,11 +1,13 @@
 import { redirect } from '@sveltejs/kit';
 import { ConvexHttpClient } from 'convex/browser';
+import { ConvexError } from 'convex/values';
 import { PUBLIC_CONVEX_URL, PUBLIC_WORKOS_CLIENT_ID } from '$env/static/public';
 import { WORKOS_COOKIE_PASSWORD } from '$env/static/private';
 import {
 	workos,
 	SESSION_COOKIE_NAME,
-	sessionCookieOptions
+	sessionCookieOptions,
+	OAUTH_STATE_COOKIE_NAME
 } from '$lib/server/auth';
 import { api } from '$convex/_generated/api';
 import type { AuthenticationResponse } from '@workos-inc/node';
@@ -14,6 +16,14 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	const code = url.searchParams.get('code');
 	if (!code) {
+		redirect(302, '/?auth_error=1');
+	}
+
+	// Only accept codes from a login flow this browser initiated
+	// (login-CSRF / session-fixation protection).
+	const expectedState = cookies.get(OAUTH_STATE_COOKIE_NAME);
+	cookies.delete(OAUTH_STATE_COOKIE_NAME, { path: '/' });
+	if (!expectedState || url.searchParams.get('state') !== expectedState) {
 		redirect(302, '/?auth_error=1');
 	}
 
@@ -49,7 +59,11 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 			image: user.profilePictureUrl ?? undefined
 		});
 	} catch (err) {
-		console.error('Failed to store user in Convex:', err);
+		if (err instanceof ConvexError) {
+			console.error('Convex rejected users.store:', err.data);
+		} else {
+			console.error('Unexpected failure storing user in Convex:', err);
+		}
 	}
 
 	redirect(302, '/app');

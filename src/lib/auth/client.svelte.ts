@@ -45,10 +45,12 @@ export function setupWorkOSAuth(
 	// client-side loading phase.
 	let isAuthenticated = $state(isLoggedIn);
 
-	if (browser && isLoggedIn) {
+	// Register unconditionally: an SSR render can report logged-out on a
+	// transient refresh failure while the session cookie is still alive,
+	// and a later token fetch recovers it.
+	if (browser) {
 		convexClient.setAuth(
 			async ({ forceRefreshToken }) => {
-				if (!isAuthenticated) return null;
 				try {
 					const res = await fetch(
 						`/api/auth/token${forceRefreshToken ? '?force=1' : ''}`
@@ -59,6 +61,7 @@ export function setupWorkOSAuth(
 						}
 						return null;
 					}
+					isAuthenticated = true;
 					return await res.text();
 				} catch {
 					// Network error — let Convex retry.

@@ -7,6 +7,10 @@ import {
 } from '$lib/server/auth';
 import type { RequestHandler } from './$types';
 
+// Bearer tokens must never be cached by the browser or intermediaries.
+const tokenResponse = (accessToken: string) =>
+	text(accessToken, { headers: { 'cache-control': 'no-store' } });
+
 /**
  * Returns the current WorkOS access token for the Convex WebSocket client.
  * With `?force=1` (Convex's forceRefreshToken) — or when the token is close
@@ -31,12 +35,16 @@ export const GET: RequestHandler = async ({ locals, cookies, url }) => {
 				error(401, 'Session expired');
 			}
 			if (auth) {
-				return text(auth.accessToken);
+				return tokenResponse(auth.accessToken);
 			}
-			// Transient refresh failure — fall through to the current token,
-			// which may still be briefly valid; Convex will retry otherwise.
+		}
+		// Transient refresh failure — fall through to the current token if it
+		// still has some life left; otherwise 401 so the client retries later
+		// instead of handing Convex a token it would reject.
+		if (accessTokenSecondsRemaining(locals.auth.accessToken) === 0) {
+			error(401, 'Token refresh failed');
 		}
 	}
 
-	return text(locals.auth.accessToken);
+	return tokenResponse(locals.auth.accessToken);
 };

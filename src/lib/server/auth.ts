@@ -23,6 +23,18 @@ export const sessionCookieOptions = {
 	maxAge: 60 * 60 * 24 * 30 // 30 days; actual session length is capped by WorkOS
 } as const;
 
+// Short-lived cookie correlating the OAuth callback with a login flow
+// this browser actually started (login-CSRF protection).
+export const OAUTH_STATE_COOKIE_NAME = 'wq_oauth_state';
+
+export const oauthStateCookieOptions = {
+	path: '/',
+	httpOnly: true,
+	sameSite: 'lax',
+	secure: !dev,
+	maxAge: 60 * 10
+} as const;
+
 export const workos = new WorkOS(WORKOS_API_KEY, {
 	clientId: PUBLIC_WORKOS_CLIENT_ID
 });

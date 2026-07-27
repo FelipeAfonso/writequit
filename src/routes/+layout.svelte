@@ -11,7 +11,7 @@
 	const client = useConvexClient();
 	// One-time seed from SSR — auth state changes are tracked internally.
 	// svelte-ignore state_referenced_locally
-	setupWorkOSAuth(client, data.user !== null);
+	setupWorkOSAuth(client, data.isLoggedIn);
 </script>
 
 <svelte:head><link rel="icon" href={favicon} /></svelte:head>
