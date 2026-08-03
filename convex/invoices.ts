@@ -129,6 +129,54 @@ export const create = mutation({
 	}
 });
 
+/** Update an invoice's contents. */
+export const update = mutation({
+	args: {
+		id: v.id('invoices'),
+		invoiceNumber: v.string(),
+		fromName: v.string(),
+		fromEmail: v.string(),
+		fromAddress: v.optional(v.string()),
+		clientName: v.string(),
+		clientAddress: v.optional(v.string()),
+		hourlyRate: v.number(),
+		currency: v.string(),
+		lineItems: v.array(lineItemValidator),
+		subtotal: v.number(),
+		total: v.number(),
+		paymentTerms: v.optional(v.string()),
+		dueDate: v.optional(v.number()),
+		notes: v.optional(v.string())
+	},
+	handler: async (ctx, args) => {
+		const user = await getCurrentUserOrThrow(ctx);
+
+		const invoice = await ctx.db.get(args.id);
+		if (invoice === null || invoice.userId !== user._id) {
+			throw new Error('Invoice not found');
+		}
+
+		// List optional fields explicitly: patching a key to `undefined`
+		// removes it, which lets an edit clear a previously set value.
+		await ctx.db.patch(args.id, {
+			invoiceNumber: args.invoiceNumber,
+			fromName: args.fromName,
+			fromEmail: args.fromEmail,
+			fromAddress: args.fromAddress,
+			clientName: args.clientName,
+			clientAddress: args.clientAddress,
+			hourlyRate: args.hourlyRate,
+			currency: args.currency,
+			lineItems: args.lineItems,
+			subtotal: args.subtotal,
+			total: args.total,
+			paymentTerms: args.paymentTerms,
+			dueDate: args.dueDate,
+			notes: args.notes
+		});
+	}
+});
+
 /** Update an invoice's status. */
 export const updateStatus = mutation({
 	args: {
