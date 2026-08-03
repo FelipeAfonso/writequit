@@ -25,6 +25,7 @@
 		type InvoiceLineItem,
 		type InvoiceTheme
 	} from '$lib/utils/invoicePdf';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 
 	let { data } = $props();
 
@@ -304,13 +305,23 @@
 		return items;
 	});
 
-	// Merge session + custom items for submission
+	// Merge session + custom items for submission. When editing an existing
+	// invoice, session items come from the stored (editable) rows instead of
+	// being recomputed from the page's date range.
 	let allLineItems = $derived.by(() => {
-		const items: InvoiceLineItem[] = computedLineItems.map((item) => ({
-			label: item.label,
-			hours: item.hours,
-			amount: item.amount
-		}));
+		const items: InvoiceLineItem[] = editingInvoice
+			? editSessionItems
+					.filter((si) => si.label.trim())
+					.map((si) => ({
+						label: si.label.trim(),
+						hours: si.hours,
+						amount: Math.round(si.hours * invHourlyRate * 100) / 100
+					}))
+			: computedLineItems.map((item) => ({
+					label: item.label,
+					hours: item.hours,
+					amount: item.amount
+				}));
 
 		for (const ci of customLineItems) {
 			if (!ci.label.trim()) continue;
@@ -503,6 +514,10 @@
 	}
 
 	function prefillFromInvoice(inv: InvoiceRecord) {
+		// A follow-up is a new invoice — drop any in-progress edit state
+		editingInvoice = null;
+		editSessionItems = [];
+
 		invNumber = incrementInvoiceNumber(inv.invoiceNumber);
 		invNumberPrefilled = true;
 		invFromName = inv.fromName;
@@ -528,6 +543,154 @@
 		showInvoiceForm = true;
 		invoiceError = '';
 		invoiceSuccess = '';
+	}
+
+	// ── Invoice editing ────────────────────────────────────────────
+
+	interface EditSessionItem {
+		label: string;
+		hours: number;
+	}
+
+	let editingInvoice = $state<InvoiceRecord | null>(null);
+	let editSessionItems = $state<EditSessionItem[]>([]);
+	let showUpdateConfirm = $state(false);
+
+	function startEditInvoice(inv: InvoiceRecord) {
+		editingInvoice = inv;
+		invNumber = inv.invoiceNumber;
+		invNumberPrefilled = true;
+		invFromName = inv.fromName;
+		invFromEmail = inv.fromEmail;
+		invFromAddress = inv.fromAddress ?? '';
+		invClientName = inv.clientName;
+		invClientAddress = inv.clientAddress ?? '';
+		invHourlyRate = inv.hourlyRate;
+		invCurrency = inv.currency;
+		invPaymentTerms = inv.paymentTerms ?? '';
+		invDueDate = inv.dueDate ? formatDate(inv.dueDate, timezone) : '';
+		invNotes = inv.notes ?? '';
+
+		// Session items have `hours` set; custom items don't.
+		editSessionItems = inv.lineItems
+			.filter((li) => li.hours !== undefined)
+			.map((li) => ({ label: li.label, hours: li.hours ?? 0 }));
+		customLineItems = inv.lineItems
+			.filter((li) => li.hours === undefined)
+			.map((li) => ({
+				label: li.label,
+				quantity: li.quantity ?? 1,
+				unitPrice: li.unitPrice ?? li.amount
+			}));
+
+		showInvoiceForm = true;
+		invoiceError = '';
+		invoiceSuccess = '';
+	}
+
+	function stopEditInvoice() {
+		editingInvoice = null;
+		editSessionItems = [];
+		customLineItems = [];
+		invNumber = nextNumber.data ?? '';
+	}
+
+	function handleUpdateInvoice() {
+		invoiceError = '';
+		invoiceSuccess = '';
+
+		if (!invFromName.trim()) {
+			invoiceError = 'your name is required';
+			return;
+		}
+		if (!invClientName.trim()) {
+			invoiceError = 'client name is required';
+			return;
+		}
+		if (allLineItems.length === 0) {
+			invoiceError = 'no line items – add session or custom items';
+			return;
+		}
+
+		showUpdateConfirm = true;
+	}
+
+	async function confirmUpdateInvoice() {
+		showUpdateConfirm = false;
+		if (!editingInvoice) return;
+
+		invoiceSaving = true;
+		const invoiceNumber = invNumber.trim() || editingInvoice.invoiceNumber;
+
+		try {
+			await client.mutation(api.invoices.update, {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				id: editingInvoice._id as any,
+				invoiceNumber,
+				fromName: invFromName.trim(),
+				fromEmail: invFromEmail.trim(),
+				fromAddress: invFromAddress.trim() || undefined,
+				clientName: invClientName.trim(),
+				clientAddress: invClientAddress.trim() || undefined,
+				hourlyRate: invHourlyRate,
+				currency: invCurrency,
+				lineItems: allLineItems,
+				subtotal: invoiceSubtotal,
+				total: invoiceSubtotal,
+				paymentTerms: invPaymentTerms.trim() || undefined,
+				dueDate: invDueDate
+					? getLocalMidnight(
+							new Date(invDueDate + 'T12:00:00Z').getTime(),
+							timezone
+						)
+					: undefined,
+				notes: invNotes.trim() || undefined
+			});
+
+			invoiceSuccess = `invoice updated: ${invoiceNumber}`;
+			showInvoiceForm = false;
+			stopEditInvoice();
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to update invoice';
+		} finally {
+			invoiceSaving = false;
+		}
+	}
+
+	// ── Invoice deletion ───────────────────────────────────────────
+
+	let deleteTarget = $state<InvoiceRecord | null>(null);
+	let showDeleteConfirm = $state(false);
+
+	function handleDeleteInvoice(inv: InvoiceRecord) {
+		deleteTarget = inv;
+		showDeleteConfirm = true;
+	}
+
+	async function confirmDeleteInvoice() {
+		showDeleteConfirm = false;
+		if (!deleteTarget) return;
+
+		try {
+			await client.mutation(api.invoices.remove, {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				id: deleteTarget._id as any
+			});
+
+			invoiceSuccess = `invoice deleted: ${deleteTarget.invoiceNumber}`;
+
+			// If the deleted invoice was open in the edit form, close it
+			if (editingInvoice?._id === deleteTarget._id) {
+				showInvoiceForm = false;
+				stopEditInvoice();
+			}
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to delete invoice';
+		} finally {
+			deleteTarget = null;
+		}
 	}
 
 	// ── Per-invoice download theme state ───────────────────────────
@@ -844,7 +1007,12 @@
 					type="button"
 					class="cursor-pointer border border-green px-3 py-1.5 font-mono text-xs text-green transition-colors hover:bg-green hover:text-bg-dark"
 					onclick={() => {
-						showInvoiceForm = !showInvoiceForm;
+						if (showInvoiceForm) {
+							showInvoiceForm = false;
+							stopEditInvoice();
+						} else {
+							showInvoiceForm = true;
+						}
 						invoiceError = '';
 						invoiceSuccess = '';
 					}}
@@ -855,6 +1023,9 @@
 
 			{#if invoiceSuccess}
 				<p class="font-mono text-xs text-green">{invoiceSuccess}</p>
+			{/if}
+			{#if invoiceError && !showInvoiceForm}
+				<p class="font-mono text-xs text-red">{invoiceError}</p>
 			{/if}
 
 			{#if invoices.data && invoices.data.length > 0}
@@ -951,6 +1122,16 @@
 									download
 								</button>
 
+								<!-- Edit -->
+								<button
+									type="button"
+									class="cursor-pointer border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary"
+									title="edit this invoice"
+									onclick={() => startEditInvoice(invRecord)}
+								>
+									edit
+								</button>
+
 								<!-- Follow-up -->
 								<button
 									type="button"
@@ -959,6 +1140,16 @@
 									onclick={() => prefillFromInvoice(invRecord)}
 								>
 									follow-up
+								</button>
+
+								<!-- Delete -->
+								<button
+									type="button"
+									class="cursor-pointer border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-red hover:text-red"
+									title="delete this invoice"
+									onclick={() => handleDeleteInvoice(invRecord)}
+								>
+									delete
 								</button>
 							</div>
 						</div>
@@ -974,7 +1165,11 @@
 		<!-- ─── Invoice creation form ────────────────────────────── -->
 		{#if showInvoiceForm}
 			<section class="flex flex-col gap-4 border border-border p-4">
-				<h2 class="font-mono text-sm font-bold text-fg-dark">-- new invoice</h2>
+				<h2 class="font-mono text-sm font-bold text-fg-dark">
+					{editingInvoice
+						? `-- edit invoice ${editingInvoice.invoiceNumber}`
+						: '-- new invoice'}
+				</h2>
 
 				<!-- Invoice number + PDF theme -->
 				<div class="flex flex-wrap items-end gap-3">
@@ -1168,8 +1363,60 @@
 
 				<!-- Line items preview -->
 				<div class="flex flex-col gap-4">
-					<!-- Session-based items -->
-					{#if computedLineItems.length > 0}
+					<!-- Session-based items (editable when editing an invoice) -->
+					{#if editingInvoice}
+						{#if editSessionItems.length > 0}
+							<div class="flex flex-col gap-2">
+								<span class="font-mono text-xs text-fg-muted">
+									session items (amount = hours &times; rate)
+								</span>
+								<div class="border border-border">
+									<!-- Header -->
+									<div
+										class="flex items-center gap-2 border-b border-border bg-surface-2 px-3 py-1.5 font-mono text-xs text-fg-muted"
+									>
+										<span class="flex-1">project</span>
+										<span class="w-16 text-right">hours</span>
+										<span class="w-20 text-right">amount</span>
+										<span class="w-8"></span>
+									</div>
+									<!-- Editable rows -->
+									{#each editSessionItems as item, i (i)}
+										{@const lineAmount =
+											Math.round(item.hours * invHourlyRate * 100) / 100}
+										<div
+											class="flex items-center gap-2 border-b border-border px-3 py-1.5 font-mono text-sm last:border-b-0"
+										>
+											<input
+												type="text"
+												bind:value={item.label}
+												placeholder="project name..."
+												class="flex-1 border-none bg-transparent p-0 font-mono text-sm text-fg placeholder:text-fg-muted/50 focus:ring-0"
+											/>
+											<input
+												type="number"
+												bind:value={item.hours}
+												min="0"
+												step="0.01"
+												class="w-16 border-none bg-transparent p-0 text-right font-mono text-sm text-fg-muted focus:ring-0"
+											/>
+											<span class="w-20 text-right text-green">
+												{lineAmount.toFixed(2)}
+											</span>
+											<button
+												type="button"
+												class="w-8 text-center font-mono text-fg-muted transition-colors hover:text-red"
+												onclick={() => editSessionItems.splice(i, 1)}
+												title="remove item"
+											>
+												×
+											</button>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{:else if computedLineItems.length > 0}
 						<div class="flex flex-col gap-2">
 							<span class="font-mono text-xs text-fg-muted">
 								session items (auto-grouped by project tag)
@@ -1313,11 +1560,32 @@
 					type="button"
 					class="cursor-copy border border-green px-4 py-2 font-mono text-sm text-green transition-colors hover:bg-green hover:text-bg-dark disabled:cursor-wait disabled:opacity-50"
 					disabled={invoiceSaving}
-					onclick={handleCreateInvoice}
+					onclick={editingInvoice ? handleUpdateInvoice : handleCreateInvoice}
 				>
-					{invoiceSaving ? 'creating...' : ':w create & download'}
+					{invoiceSaving
+						? 'saving...'
+						: editingInvoice
+							? ':w save changes'
+							: ':w create & download'}
 				</button>
 			</section>
 		{/if}
 	{/if}
 </div>
+
+<ConfirmDialog
+	open={showDeleteConfirm}
+	message={`delete invoice ${deleteTarget?.invoiceNumber ?? ''}? this cannot be undone`}
+	onconfirm={confirmDeleteInvoice}
+	oncancel={() => {
+		showDeleteConfirm = false;
+		deleteTarget = null;
+	}}
+/>
+
+<ConfirmDialog
+	open={showUpdateConfirm}
+	message={`overwrite invoice ${editingInvoice?.invoiceNumber ?? ''} with these changes?`}
+	onconfirm={confirmUpdateInvoice}
+	oncancel={() => (showUpdateConfirm = false)}
+/>
