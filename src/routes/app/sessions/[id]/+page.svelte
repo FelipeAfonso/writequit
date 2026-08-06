@@ -210,9 +210,7 @@
 					);
 					if (newMidnight === currentMidnight) break;
 
-					const endMins = parseHHMM(
-						formatTime(session.data.endTime, timezone)
-					);
+					const endMins = parseHHMM(formatTime(session.data.endTime, timezone));
 					if (endMins === null) break;
 					const newEnd = buildTimestamp(newMidnight, endMins);
 

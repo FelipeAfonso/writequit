@@ -42,7 +42,8 @@ export function compareTasks(
 	getTag: (id: string) => { name: string; type?: string } | undefined
 ): number {
 	// 1. Status group
-	const statusDiff = (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
+	const statusDiff =
+		(STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9);
 	if (statusDiff !== 0) return statusDiff;
 
 	// 2. Done tasks: most recently completed first
@@ -51,7 +52,8 @@ export function compareTasks(
 	}
 
 	// 3. Priority tag
-	const priDiff = getPriorityOrder(a.tagIds, getTag) - getPriorityOrder(b.tagIds, getTag);
+	const priDiff =
+		getPriorityOrder(a.tagIds, getTag) - getPriorityOrder(b.tagIds, getTag);
 	if (priDiff !== 0) return priDiff;
 
 	// 4. Due date (earliest first, no date last)
