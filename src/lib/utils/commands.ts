@@ -301,7 +301,8 @@ export const commands: Command[] = [
 		aliases: ['track'],
 		description: 'register a past session',
 		args: 'required',
-		argsPlaceholder: '<start-date> <start-time> <end-date> <end-time> [+tag] ["desc"]',
+		argsPlaceholder:
+			'<start-date> <start-time> <end-date> <end-time> [+tag] ["desc"]',
 		async execute(args, ctx) {
 			if (!ctx.logSession) return 'session logging not available';
 

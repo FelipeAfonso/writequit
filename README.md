@@ -15,16 +15,16 @@ Terminal-style interface. Vim keybindings. Markdown tasks. No fluff.
 
 ## Tech Stack
 
-| Layer | Technology |
-|-------|------------|
-| Frontend | SvelteKit 5 + Svelte 5 (runes) |
-| Styling | Tailwind CSS 4 |
-| Backend | [Convex](https://convex.dev) (real-time BaaS) |
-| Editor | CodeMirror 6 (with Vim mode) |
-| Auth | [WorkOS](https://workos.com) AuthKit |
-| PDF | jsPDF |
-| Markdown | marked + shiki |
-| Deployment | Vercel |
+| Layer      | Technology                                    |
+| ---------- | --------------------------------------------- |
+| Frontend   | SvelteKit 5 + Svelte 5 (runes)                |
+| Styling    | Tailwind CSS 4                                |
+| Backend    | [Convex](https://convex.dev) (real-time BaaS) |
+| Editor     | CodeMirror 6 (with Vim mode)                  |
+| Auth       | [WorkOS](https://workos.com) AuthKit          |
+| PDF        | jsPDF                                         |
+| Markdown   | marked + shiki                                |
+| Deployment | Vercel                                        |
 
 ## Getting Started
 

@@ -9,11 +9,13 @@
 		formatTime,
 		formatDuration,
 		formatDateHeader,
-		getLocalMidnight,
+		addDays,
+		getMonthStart,
 		getDateRangeBounds,
 		TIMEZONE_CTX,
 		type TimezoneGetter
 	} from '$lib/utils/datetime';
+	import { parseISODate } from '$lib/parser/dueDate';
 	import {
 		downloadReportPdf,
 		type ReportDayGroup,
@@ -54,16 +56,15 @@
 	let queryArgs = $derived.by(() => {
 		if (!dateFrom || !dateTo || !timezone) return undefined;
 
-		const startMs = getLocalMidnight(
-			new Date(dateFrom + 'T12:00:00Z').getTime(),
-			timezone
-		);
-		// End of the "to" day = midnight of next day
-		const endMs =
-			getLocalMidnight(new Date(dateTo + 'T12:00:00Z').getTime(), timezone) +
-			86_400_000;
+		const startMs = parseISODate(dateFrom, timezone);
+		const toMidnight = parseISODate(dateTo, timezone);
+		if (startMs === null || toMidnight === null) return undefined;
 
-		return { startAfter: startMs, startBefore: endMs };
+		// End of the "to" day = midnight of next day (DST-safe)
+		return {
+			startAfter: startMs,
+			startBefore: addDays(toMidnight, 1, timezone)
+		};
 	});
 
 	const sessions = useQuery(api.sessions.listWithTasks, () => queryArgs ?? {});
@@ -92,7 +93,7 @@
 		} else if (preset === 'lastWeek') {
 			const bounds = getDateRangeBounds('week', timezone);
 			const lastWeekEnd = bounds.startAfter - 1;
-			const lastWeekStart = bounds.startAfter - 7 * 86_400_000;
+			const lastWeekStart = addDays(bounds.startAfter, -7, timezone);
 			dateFrom = formatDate(lastWeekStart, timezone);
 			dateTo = formatDate(lastWeekEnd, timezone);
 		} else if (preset === 'thisMonth') {
@@ -102,12 +103,7 @@
 		} else if (preset === 'lastMonth') {
 			const bounds = getDateRangeBounds('month', timezone);
 			const lastMonthEnd = bounds.startAfter - 1;
-			// Go to start of previous month (use UTC to avoid mutation)
-			const tmp = new Date(lastMonthEnd);
-			const prevStart = getLocalMidnight(
-				Date.UTC(tmp.getUTCFullYear(), tmp.getUTCMonth(), 1),
-				timezone
-			);
+			const prevStart = getMonthStart(lastMonthEnd, timezone);
 			dateFrom = formatDate(prevStart, timezone);
 			dateTo = formatDate(lastMonthEnd, timezone);
 		}
@@ -378,7 +374,9 @@
 			const invoiceId = await client.mutation(api.invoices.create, {
 				invoiceNumber: invNumber.trim() || undefined,
 				startDate: queryArgs.startAfter,
-				endDate: queryArgs.startBefore,
+				// Store the inclusive end of the range (midnight of the "to"
+				// day) so the displayed period matches what the user picked
+				endDate: parseISODate(dateTo, timezone) ?? queryArgs.startBefore,
 				fromName: invFromName.trim(),
 				fromEmail: invFromEmail.trim(),
 				fromAddress: invFromAddress.trim() || undefined,
@@ -391,10 +389,7 @@
 				total: invoiceSubtotal,
 				paymentTerms: invPaymentTerms.trim() || undefined,
 				dueDate: invDueDate
-					? getLocalMidnight(
-							new Date(invDueDate + 'T12:00:00Z').getTime(),
-							timezone
-						)
+					? (parseISODate(invDueDate, timezone) ?? undefined)
 					: undefined,
 				notes: invNotes.trim() || undefined
 			});
@@ -639,10 +634,7 @@
 				total: invoiceSubtotal,
 				paymentTerms: invPaymentTerms.trim() || undefined,
 				dueDate: invDueDate
-					? getLocalMidnight(
-							new Date(invDueDate + 'T12:00:00Z').getTime(),
-							timezone
-						)
+					? (parseISODate(invDueDate, timezone) ?? undefined)
 					: undefined,
 				notes: invNotes.trim() || undefined
 			});

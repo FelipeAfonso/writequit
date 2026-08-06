@@ -160,6 +160,34 @@ export function getLocalMidnight(ms: number, tz: string): number {
 }
 
 /**
+ * Get the UTC ms timestamp for midnight of the 1st of the month
+ * containing `ms`, in the given timezone.
+ */
+export function getMonthStart(ms: number, tz: string): number {
+	const { year, month } = getPartsInTz(ms, tz);
+	return getMidnightForDate(year, month, 1, tz);
+}
+
+/**
+ * Add (or subtract) whole calendar days to a timestamp, returning
+ * local midnight of the resulting day in the given timezone.
+ *
+ * Timezone- and DST-aware: works across month/year boundaries and
+ * 23/25-hour DST days, unlike `midnight + days * 86_400_000`.
+ */
+export function addDays(midnight: number, days: number, tz: string): number {
+	const { year, month, day } = getPartsInTz(midnight, tz);
+	// Date.UTC normalizes day/month/year overflow (e.g. day 0 or 32)
+	const norm = new Date(Date.UTC(year, month - 1, day + days));
+	return getMidnightForDate(
+		norm.getUTCFullYear(),
+		norm.getUTCMonth() + 1,
+		norm.getUTCDate(),
+		tz
+	);
+}
+
+/**
  * Get the UTC ms timestamp for midnight of a specific calendar date
  * in the given timezone.
  *
@@ -284,10 +312,7 @@ export function getDateRangeBounds(
 	}
 
 	// month: first of this month
-	const firstDayMs = Date.UTC(parts.year, parts.month - 1, 1);
-	// Get midnight of the 1st in user's timezone
-	const firstMidnight = getLocalMidnight(firstDayMs, tz);
-	return { startAfter: firstMidnight };
+	return { startAfter: getMonthStart(now, tz) };
 }
 
 // ── Timezone helpers ───────────────────────────────────────────────

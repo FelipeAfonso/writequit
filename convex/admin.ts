@@ -417,4 +417,3 @@ export const migrateBoardStatusFilters = internalMutation({
 		return { patched, total: boards.length };
 	}
 });
-
