@@ -2,8 +2,8 @@ import { createServerConvexClient } from '$lib/server/convex';
 import { api } from '$convex/_generated/api';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ cookies }) => {
-	const client = createServerConvexClient(cookies);
+export const load: PageServerLoad = async ({ locals }) => {
+	const client = createServerConvexClient(locals);
 	if (!client) return { preloaded: {} };
 
 	try {

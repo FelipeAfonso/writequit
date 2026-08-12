@@ -1,18 +1,17 @@
 <script lang="ts">
 	import './layout.css';
 	import favicon from '$lib/assets/favicon.svg';
-	import {
-		PUBLIC_CONVEX_URL,
-		PUBLIC_WORKOS_CLIENT_ID
-	} from '$env/static/public';
+	import { PUBLIC_CONVEX_URL } from '$env/static/public';
 	import { setupConvex, useConvexClient } from 'convex-svelte';
 	import { setupWorkOSAuth } from '$lib/auth';
 
-	let { children } = $props();
+	let { data, children } = $props();
 
 	setupConvex(PUBLIC_CONVEX_URL);
 	const client = useConvexClient();
-	setupWorkOSAuth(client, PUBLIC_WORKOS_CLIENT_ID, PUBLIC_CONVEX_URL);
+	// One-time seed from SSR — auth state changes are tracked internally.
+	// svelte-ignore state_referenced_locally
+	setupWorkOSAuth(client, data.isLoggedIn);
 </script>
 
 <svelte:head><link rel="icon" href={favicon} /></svelte:head>

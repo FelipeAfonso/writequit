@@ -3,8 +3,8 @@ import { api } from '$convex/_generated/api';
 import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ cookies }) => {
-	const client = createServerConvexClient(cookies);
+export const load: PageServerLoad = async ({ locals }) => {
+	const client = createServerConvexClient(locals);
 
 	// No auth token — redirect to landing page
 	if (!client) redirect(302, '/');
