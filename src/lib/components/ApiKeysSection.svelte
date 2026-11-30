@@ -97,8 +97,9 @@
 	<div class="flex flex-col gap-0.5">
 		<span class="font-mono text-sm text-fg-dark">api keys</span>
 		<span class="font-mono text-xs text-fg-muted">
-			let AI agents (claude.ai, Claude Code, any MCP client) read and write your
-			tasks — and only your tasks
+			let AI agents (claude.ai, Claude Code, any MCP client) access your tasks,
+			sessions, tags, boards, invoices, and report notes — scoped strictly to
+			your account
 		</span>
 	</div>
 

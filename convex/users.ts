@@ -1,7 +1,13 @@
-import { query, mutation } from './_generated/server';
+import {
+	query,
+	mutation,
+	internalQuery,
+	internalMutation
+} from './_generated/server';
 import { v } from 'convex/values';
 import type { QueryCtx, MutationCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
+import { isValidTimezone } from '../src/lib/utils/datetime.js';
 
 // ── Settings defaults ──────────────────────────────────────────────
 
@@ -18,6 +24,135 @@ const SETTINGS_DEFAULTS = {
 	tutorialCompleted: false,
 	autoLinkMode: 'scoped' as 'all' | 'scoped' | 'startOnly' | 'off'
 };
+
+const SETTINGS_VALIDATORS = {
+	viMode: v.optional(v.boolean()),
+	defaultStatusFilter: v.optional(
+		v.union(
+			v.literal('lastUsed'),
+			v.literal('all'),
+			v.literal('inbox'),
+			v.literal('active'),
+			v.literal('done')
+		)
+	),
+	defaultTagFilter: v.optional(
+		v.union(v.literal('lastUsed'), v.literal('all'))
+	),
+	timezone: v.optional(v.string()),
+	invoiceFromAddress: v.optional(v.string()),
+	defaultHourlyRate: v.optional(v.number()),
+	defaultCurrency: v.optional(v.string()),
+	defaultPaymentTerms: v.optional(v.string()),
+	defaultInvoiceTheme: v.optional(
+		v.union(v.literal('dark'), v.literal('light'))
+	),
+	tutorialCompleted: v.optional(v.boolean()),
+	autoLinkMode: v.optional(
+		v.union(
+			v.literal('all'),
+			v.literal('scoped'),
+			v.literal('startOnly'),
+			v.literal('off')
+		)
+	)
+};
+
+async function getSettingsCore(
+	ctx: QueryCtx | MutationCtx,
+	userId: Id<'users'>
+) {
+	const row = await ctx.db
+		.query('userSettings')
+		.withIndex('by_userId', (q) => q.eq('userId', userId))
+		.unique();
+
+	if (!row) return SETTINGS_DEFAULTS;
+
+	return {
+		viMode: row.viMode,
+		defaultStatusFilter: row.defaultStatusFilter,
+		defaultTagFilter: row.defaultTagFilter,
+		timezone: row.timezone,
+		invoiceFromAddress: row.invoiceFromAddress,
+		defaultHourlyRate: row.defaultHourlyRate,
+		defaultCurrency: row.defaultCurrency,
+		defaultPaymentTerms: row.defaultPaymentTerms,
+		defaultInvoiceTheme: row.defaultInvoiceTheme,
+		tutorialCompleted: row.tutorialCompleted ?? false,
+		autoLinkMode: row.autoLinkMode ?? SETTINGS_DEFAULTS.autoLinkMode
+	};
+}
+
+interface UpdateSettingsArgs {
+	viMode?: boolean;
+	defaultStatusFilter?: 'lastUsed' | 'all' | 'inbox' | 'active' | 'done';
+	defaultTagFilter?: 'lastUsed' | 'all';
+	timezone?: string;
+	invoiceFromAddress?: string;
+	defaultHourlyRate?: number;
+	defaultCurrency?: string;
+	defaultPaymentTerms?: string;
+	defaultInvoiceTheme?: 'dark' | 'light';
+	tutorialCompleted?: boolean;
+	autoLinkMode?: 'all' | 'scoped' | 'startOnly' | 'off';
+}
+
+async function updateSettingsCore(
+	ctx: MutationCtx,
+	userId: Id<'users'>,
+	args: UpdateSettingsArgs
+) {
+	const existing = await ctx.db
+		.query('userSettings')
+		.withIndex('by_userId', (q) => q.eq('userId', userId))
+		.unique();
+
+	// Build patch from only the provided fields
+	const patch: Record<string, unknown> = {};
+	if (args.viMode !== undefined) patch.viMode = args.viMode;
+	if (args.defaultStatusFilter !== undefined)
+		patch.defaultStatusFilter = args.defaultStatusFilter;
+	if (args.defaultTagFilter !== undefined)
+		patch.defaultTagFilter = args.defaultTagFilter;
+	if (args.timezone !== undefined) patch.timezone = args.timezone;
+	if (args.invoiceFromAddress !== undefined)
+		patch.invoiceFromAddress = args.invoiceFromAddress;
+	if (args.defaultHourlyRate !== undefined)
+		patch.defaultHourlyRate = args.defaultHourlyRate;
+	if (args.defaultCurrency !== undefined)
+		patch.defaultCurrency = args.defaultCurrency;
+	if (args.defaultPaymentTerms !== undefined)
+		patch.defaultPaymentTerms = args.defaultPaymentTerms;
+	if (args.defaultInvoiceTheme !== undefined)
+		patch.defaultInvoiceTheme = args.defaultInvoiceTheme;
+	if (args.tutorialCompleted !== undefined)
+		patch.tutorialCompleted = args.tutorialCompleted;
+	if (args.autoLinkMode !== undefined) patch.autoLinkMode = args.autoLinkMode;
+
+	if (existing) {
+		if (Object.keys(patch).length > 0) {
+			await ctx.db.patch(existing._id, patch);
+		}
+	} else {
+		await ctx.db.insert('userSettings', {
+			userId,
+			viMode: args.viMode ?? SETTINGS_DEFAULTS.viMode,
+			defaultStatusFilter:
+				args.defaultStatusFilter ?? SETTINGS_DEFAULTS.defaultStatusFilter,
+			defaultTagFilter:
+				args.defaultTagFilter ?? SETTINGS_DEFAULTS.defaultTagFilter,
+			timezone: args.timezone,
+			invoiceFromAddress: args.invoiceFromAddress,
+			defaultHourlyRate: args.defaultHourlyRate,
+			defaultCurrency: args.defaultCurrency,
+			defaultPaymentTerms: args.defaultPaymentTerms,
+			defaultInvoiceTheme: args.defaultInvoiceTheme,
+			tutorialCompleted: args.tutorialCompleted,
+			autoLinkMode: args.autoLinkMode
+		});
+	}
+}
 
 // ── Auth helpers ───────────────────────────────────────────────────
 
@@ -77,27 +212,7 @@ export const getSettings = query({
 	handler: async (ctx) => {
 		const user = await getCurrentUser(ctx);
 		if (user === null) return SETTINGS_DEFAULTS;
-
-		const row = await ctx.db
-			.query('userSettings')
-			.withIndex('by_userId', (q) => q.eq('userId', user._id))
-			.unique();
-
-		if (!row) return SETTINGS_DEFAULTS;
-
-		return {
-			viMode: row.viMode,
-			defaultStatusFilter: row.defaultStatusFilter,
-			defaultTagFilter: row.defaultTagFilter,
-			timezone: row.timezone,
-			invoiceFromAddress: row.invoiceFromAddress,
-			defaultHourlyRate: row.defaultHourlyRate,
-			defaultCurrency: row.defaultCurrency,
-			defaultPaymentTerms: row.defaultPaymentTerms,
-			defaultInvoiceTheme: row.defaultInvoiceTheme,
-			tutorialCompleted: row.tutorialCompleted ?? false,
-			autoLinkMode: row.autoLinkMode ?? SETTINGS_DEFAULTS.autoLinkMode
-		};
+		return await getSettingsCore(ctx, user._id);
 	}
 });
 
@@ -176,87 +291,64 @@ export const updateName = mutation({
 
 /** Upsert user settings (creates if not exists, patches if exists). */
 export const updateSettings = mutation({
-	args: {
-		viMode: v.optional(v.boolean()),
-		defaultStatusFilter: v.optional(
-			v.union(
-				v.literal('lastUsed'),
-				v.literal('all'),
-				v.literal('inbox'),
-				v.literal('active'),
-				v.literal('done')
-			)
-		),
-		defaultTagFilter: v.optional(
-			v.union(v.literal('lastUsed'), v.literal('all'))
-		),
-		timezone: v.optional(v.string()),
-		invoiceFromAddress: v.optional(v.string()),
-		defaultHourlyRate: v.optional(v.number()),
-		defaultCurrency: v.optional(v.string()),
-		defaultPaymentTerms: v.optional(v.string()),
-		defaultInvoiceTheme: v.optional(
-			v.union(v.literal('dark'), v.literal('light'))
-		),
-		tutorialCompleted: v.optional(v.boolean()),
-		autoLinkMode: v.optional(
-			v.union(
-				v.literal('all'),
-				v.literal('scoped'),
-				v.literal('startOnly'),
-				v.literal('off')
-			)
-		)
-	},
+	args: SETTINGS_VALIDATORS,
 	handler: async (ctx, args) => {
 		const user = await getCurrentUserOrThrow(ctx);
+		await updateSettingsCore(ctx, user._id, args);
+	}
+});
 
-		const existing = await ctx.db
-			.query('userSettings')
-			.withIndex('by_userId', (q) => q.eq('userId', user._id))
-			.unique();
+// ── Internal functions (MCP endpoint — authenticated by API key) ───
 
-		// Build patch from only the provided fields
-		const patch: Record<string, unknown> = {};
-		if (args.viMode !== undefined) patch.viMode = args.viMode;
-		if (args.defaultStatusFilter !== undefined)
-			patch.defaultStatusFilter = args.defaultStatusFilter;
-		if (args.defaultTagFilter !== undefined)
-			patch.defaultTagFilter = args.defaultTagFilter;
-		if (args.timezone !== undefined) patch.timezone = args.timezone;
-		if (args.invoiceFromAddress !== undefined)
-			patch.invoiceFromAddress = args.invoiceFromAddress;
-		if (args.defaultHourlyRate !== undefined)
-			patch.defaultHourlyRate = args.defaultHourlyRate;
-		if (args.defaultCurrency !== undefined)
-			patch.defaultCurrency = args.defaultCurrency;
-		if (args.defaultPaymentTerms !== undefined)
-			patch.defaultPaymentTerms = args.defaultPaymentTerms;
-		if (args.defaultInvoiceTheme !== undefined)
-			patch.defaultInvoiceTheme = args.defaultInvoiceTheme;
-		if (args.tutorialCompleted !== undefined)
-			patch.tutorialCompleted = args.tutorialCompleted;
-		if (args.autoLinkMode !== undefined) patch.autoLinkMode = args.autoLinkMode;
+export const getProfileForUser = internalQuery({
+	args: { userId: v.id('users') },
+	handler: async (ctx, args) => {
+		const user = await ctx.db.get(args.userId);
+		if (user === null) throw new Error('User not found');
 
-		if (existing) {
-			await ctx.db.patch(existing._id, patch);
-		} else {
-			await ctx.db.insert('userSettings', {
-				userId: user._id,
-				viMode: args.viMode ?? SETTINGS_DEFAULTS.viMode,
-				defaultStatusFilter:
-					args.defaultStatusFilter ?? SETTINGS_DEFAULTS.defaultStatusFilter,
-				defaultTagFilter:
-					args.defaultTagFilter ?? SETTINGS_DEFAULTS.defaultTagFilter,
-				timezone: args.timezone,
-				invoiceFromAddress: args.invoiceFromAddress,
-				defaultHourlyRate: args.defaultHourlyRate,
-				defaultCurrency: args.defaultCurrency,
-				defaultPaymentTerms: args.defaultPaymentTerms,
-				defaultInvoiceTheme: args.defaultInvoiceTheme,
-				tutorialCompleted: args.tutorialCompleted,
-				autoLinkMode: args.autoLinkMode
-			});
+		const settings = await getSettingsCore(ctx, args.userId);
+		return {
+			id: user._id,
+			name: user.name ?? null,
+			email: user.email ?? null,
+			role: user.role ?? 'user',
+			settings: {
+				...settings,
+				timezone: settings.timezone ?? 'UTC'
+			}
+		};
+	}
+});
+
+export const updateNameForUser = internalMutation({
+	args: { userId: v.id('users'), name: v.string() },
+	handler: async (ctx, args) => {
+		const user = await ctx.db.get(args.userId);
+		if (user === null) throw new Error('User not found');
+
+		const trimmed = args.name.trim();
+		if (trimmed.length === 0) throw new Error('Name cannot be empty');
+
+		await ctx.db.patch(args.userId, { name: trimmed });
+		return { name: trimmed };
+	}
+});
+
+export const updateSettingsForUser = internalMutation({
+	args: {
+		userId: v.id('users'),
+		...SETTINGS_VALIDATORS
+	},
+	handler: async (ctx, args) => {
+		const { userId, ...rest } = args;
+		if (rest.timezone !== undefined && !isValidTimezone(rest.timezone)) {
+			throw new Error(`Invalid IANA timezone: "${rest.timezone}"`);
 		}
+		await updateSettingsCore(ctx, userId, rest);
+		const settings = await getSettingsCore(ctx, userId);
+		return {
+			...settings,
+			timezone: settings.timezone ?? 'UTC'
+		};
 	}
 });

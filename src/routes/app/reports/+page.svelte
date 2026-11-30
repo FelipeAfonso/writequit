@@ -19,6 +19,7 @@
 	import {
 		downloadReportPdf,
 		type ReportDayGroup,
+		type ReportNote,
 		type ReportData
 	} from '$lib/utils/reportPdf';
 	import {
@@ -38,6 +39,7 @@
 	// ── Tab state ─────────────────────────────────────────────────
 	let activeTab = $state<'sessions' | 'invoices'>('sessions');
 	let reportTheme = $state<InvoiceTheme>('dark');
+	let includeAgentNotes = $state(true);
 
 	// ── Date range state ───────────────────────────────────────────
 	let dateFrom = $state('');
@@ -68,6 +70,9 @@
 	});
 
 	const sessions = useQuery(api.sessions.listWithTasks, () => queryArgs ?? {});
+	const reportNotes = useQuery(api.sessions.listReportNotes, () =>
+		dateFrom && dateTo ? { startDate: dateFrom, endDate: dateTo } : 'skip'
+	);
 	const user = useQuery(api.users.currentUser, {}, () => ({
 		initialData: data.preloaded?.user
 	}));
@@ -156,10 +161,27 @@
 	let totalMs = $derived(grouped.reduce((acc, g) => acc + g.totalMs, 0));
 	let totalSessions = $derived(sessionList.length);
 
+	interface ReportNoteData {
+		_id: string;
+		startDate: string;
+		endDate: string;
+		title?: string;
+		content: string;
+		source?: string;
+		tags: { _id: string; name: string; color?: string; type?: string }[];
+		createdAt: number;
+		updatedAt: number;
+	}
+
+	let noteList = $derived((reportNotes.data ?? []) as ReportNoteData[]);
+	let canGenerateReport = $derived(
+		totalSessions > 0 || (includeAgentNotes && noteList.length > 0)
+	);
+
 	// ── Report generation ──────────────────────────────────────────
 
 	function handleGenerateReport() {
-		if (sessionList.length === 0) return;
+		if (!canGenerateReport) return;
 
 		const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
 			date: g.date,
@@ -178,12 +200,28 @@
 			}))
 		}));
 
+		const notesForPdf: ReportNote[] = includeAgentNotes
+			? noteList.map((n) => ({
+					startDate: n.startDate,
+					endDate: n.endDate,
+					title: n.title,
+					content: n.content,
+					source: n.source,
+					tags: n.tags.map((t) => ({
+						name: t.name,
+						color: t.color,
+						type: t.type
+					}))
+				}))
+			: [];
+
 		const data: ReportData = {
 			userName: user.data?.name ?? user.data?.email ?? 'Unknown',
 			startDate: dateFrom,
 			endDate: dateTo,
 			timezone,
 			groups: reportGroups,
+			notes: notesForPdf,
 			totalMs,
 			totalSessions,
 			theme: reportTheme
@@ -837,6 +875,73 @@
 	<!-- SESSIONS TAB                                               -->
 	<!-- ═══════════════════════════════════════════════════════════ -->
 	{#if activeTab === 'sessions'}
+		{#if noteList.length > 0}
+			<!-- Agent report notes (read-only preview; managed via MCP) -->
+			<section class="flex flex-col gap-3">
+				<div
+					class="flex items-center justify-between border-b border-border pb-2"
+				>
+					<h2
+						class="flex items-baseline gap-2 font-mono text-sm font-bold text-fg-dark"
+					>
+						-- agent notes
+						<span class="text-xs font-normal text-fg-muted">
+							({noteList.length} &middot; mcp)
+						</span>
+					</h2>
+					<button
+						type="button"
+						class="cursor-pointer border px-2 py-1 font-mono text-xs transition-colors"
+						class:border-green={includeAgentNotes}
+						class:text-green={includeAgentNotes}
+						class:border-border={!includeAgentNotes}
+						class:text-fg-muted={!includeAgentNotes}
+						onclick={() => (includeAgentNotes = !includeAgentNotes)}
+					>
+						{includeAgentNotes ? '[x] include in pdf' : '[ ] include in pdf'}
+					</button>
+				</div>
+
+				<div class="flex flex-col gap-2" class:opacity-50={!includeAgentNotes}>
+					{#each noteList as note (note._id)}
+						<div
+							class="flex flex-col gap-1.5 border border-border bg-surface-1 px-3 py-2 font-mono text-sm"
+						>
+							<div class="flex flex-wrap items-baseline gap-2">
+								{#if note.title}
+									<span class="font-bold text-fg">{note.title}</span>
+								{/if}
+								<span class="text-xs text-fg-muted">
+									{note.startDate === note.endDate
+										? note.startDate
+										: `${note.startDate} -- ${note.endDate}`}
+								</span>
+								{#if note.source}
+									<span class="text-xs text-primary">[{note.source}]</span>
+								{/if}
+								{#if note.tags.length > 0}
+									<div class="ml-auto flex shrink-0 items-center gap-1">
+										{#each note.tags as tag (tag._id)}
+											<TagBadge
+												name={tag.name}
+												color={tag.color}
+												type={tag.type}
+											/>
+										{/each}
+									</div>
+								{/if}
+							</div>
+							<p
+								class="font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg-dark"
+							>
+								{note.content}
+							</p>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+
 		<!-- Session preview (grouped by day) -->
 		<section class="flex flex-col gap-3">
 			<div
@@ -886,7 +991,7 @@
 					<button
 						type="button"
 						class="cursor-copy border border-primary px-3 py-1.5 font-mono text-xs text-primary transition-colors hover:bg-primary hover:text-bg-dark disabled:cursor-not-allowed disabled:opacity-50"
-						disabled={totalSessions === 0}
+						disabled={!canGenerateReport}
 						onclick={handleGenerateReport}
 					>
 						:report

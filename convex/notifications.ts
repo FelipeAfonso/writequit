@@ -1,7 +1,12 @@
-import { query, mutation, internalMutation } from './_generated/server';
+import {
+	query,
+	mutation,
+	internalQuery,
+	internalMutation
+} from './_generated/server';
 import { v } from 'convex/values';
 import type { MutationCtx } from './_generated/server';
-import type { Id } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import { getCurrentUser, getCurrentUserOrThrow } from './users.js';
 
 // ── Constants ──────────────────────────────────────────────────────
@@ -142,5 +147,92 @@ export const cleanup = internalMutation({
 		for (const notification of old) {
 			await ctx.db.delete(notification._id);
 		}
+	}
+});
+
+// ── Internal functions (MCP endpoint — authenticated by API key) ───
+
+function serializeNotification(n: Doc<'notifications'>) {
+	return {
+		id: n._id,
+		type: n.type,
+		boardId: n.boardId,
+		boardName: n.boardName,
+		taskId: n.taskId ?? null,
+		taskTitle: n.taskTitle ?? null,
+		actorName: n.actorName,
+		summary: n.summary,
+		isRead: n.isRead,
+		createdAt: n.createdAt
+	};
+}
+
+export const listForUser = internalQuery({
+	args: {
+		userId: v.id('users'),
+		unreadOnly: v.optional(v.boolean()),
+		limit: v.optional(v.number())
+	},
+	handler: async (ctx, args) => {
+		const limit = Math.min(Math.max(args.limit ?? PAGE_SIZE, 1), 100);
+
+		const unread = await ctx.db
+			.query('notifications')
+			.withIndex('by_userId_isRead', (q) =>
+				q.eq('userId', args.userId).eq('isRead', false)
+			)
+			.collect();
+
+		let notifications: Doc<'notifications'>[];
+		if (args.unreadOnly) {
+			notifications = unread
+				.sort((a, b) => b.createdAt - a.createdAt)
+				.slice(0, limit);
+		} else {
+			notifications = await ctx.db
+				.query('notifications')
+				.withIndex('by_userId_createdAt', (q) => q.eq('userId', args.userId))
+				.order('desc')
+				.take(limit);
+		}
+
+		return {
+			unreadCount: unread.length,
+			notifications: notifications.map(serializeNotification)
+		};
+	}
+});
+
+export const markReadForUser = internalMutation({
+	args: {
+		userId: v.id('users'),
+		id: v.id('notifications')
+	},
+	handler: async (ctx, args) => {
+		const notification = await ctx.db.get(args.id);
+		if (notification === null || notification.userId !== args.userId) {
+			throw new Error('Notification not found');
+		}
+		if (!notification.isRead) {
+			await ctx.db.patch(args.id, { isRead: true });
+		}
+		return { ok: true, id: args.id };
+	}
+});
+
+export const markAllReadForUser = internalMutation({
+	args: { userId: v.id('users') },
+	handler: async (ctx, args) => {
+		const unread = await ctx.db
+			.query('notifications')
+			.withIndex('by_userId_isRead', (q) =>
+				q.eq('userId', args.userId).eq('isRead', false)
+			)
+			.collect();
+
+		for (const notification of unread) {
+			await ctx.db.patch(notification._id, { isRead: true });
+		}
+		return { markedCount: unread.length };
 	}
 });

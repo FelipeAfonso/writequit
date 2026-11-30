@@ -196,6 +196,29 @@ export default defineSchema({
 		.index('by_userId', ['userId'])
 		.index('by_userId_startTime', ['userId', 'startTime']),
 
+	// ── Report notes (MCP-only agent notes included in PDF work reports) ──
+
+	reportNotes: defineTable({
+		/** Owner — references the users table. */
+		userId: v.id('users'),
+		/** Period start date (YYYY-MM-DD in user's timezone). */
+		startDate: v.string(),
+		/** Period end date (YYYY-MM-DD in user's timezone, inclusive). */
+		endDate: v.string(),
+		/** Optional short heading, e.g. "Week of Nov 23 — Shipped MCP parity". */
+		title: v.optional(v.string()),
+		/** Plain text / bullet-list notes describing what was built and shipped. */
+		content: v.string(),
+		/** Optional project/context tags associated with this note. */
+		tagIds: v.array(v.id('tags')),
+		/** Optional label identifying the agent/run that authored the note. */
+		source: v.optional(v.string()),
+		createdAt: v.number(),
+		updatedAt: v.number()
+	})
+		.index('by_userId', ['userId'])
+		.index('by_userId_startDate', ['userId', 'startDate']),
+
 	// ── Boards (shared task views for external contributors) ───────
 
 	boards: defineTable({
