@@ -116,7 +116,7 @@ export function usePaginatedQuery<Query extends PaginatedQueryReference>(
 			query,
 			fullArgs,
 			(result: PageData) => {
-				pageResults = { ...pageResults, [key]: structuredClone(result) };
+				pageResults = { ...pageResults, [key]: result };
 			},
 			(error: Error) => {
 				if (error.message.includes('InvalidCursor')) {

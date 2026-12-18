@@ -16,17 +16,15 @@
 		type TimezoneGetter
 	} from '$lib/utils/datetime';
 	import { parseISODate } from '$lib/parser/dueDate';
-	import {
-		downloadReportPdf,
-		type ReportDayGroup,
-		type ReportNote,
-		type ReportData
+	import type {
+		ReportDayGroup,
+		ReportNote,
+		ReportData
 	} from '$lib/utils/reportPdf';
-	import {
-		downloadInvoicePdf,
-		type InvoiceData,
-		type InvoiceLineItem,
-		type InvoiceTheme
+	import type {
+		InvoiceData,
+		InvoiceLineItem,
+		InvoiceTheme
 	} from '$lib/utils/invoicePdf';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 
@@ -42,10 +40,16 @@
 	let includeAgentNotes = $state(true);
 
 	// ── Date range state ───────────────────────────────────────────
-	let dateFrom = $state('');
-	let dateTo = $state('');
+	const initialTz = getTz();
+	const initialBounds = initialTz
+		? getDateRangeBounds('week', initialTz)
+		: null;
+	let dateFrom = $state(
+		initialBounds ? formatDate(initialBounds.startAfter, initialTz) : ''
+	);
+	let dateTo = $state(initialTz ? formatDate(Date.now(), initialTz) : '');
 
-	// Initialize to this week
+	// Initialize to this week if timezone wasn't ready at setup time
 	$effect(() => {
 		if (!dateFrom && timezone) {
 			const bounds = getDateRangeBounds('week', timezone);
@@ -69,7 +73,10 @@
 		};
 	});
 
-	const sessions = useQuery(api.sessions.listWithTasks, () => queryArgs ?? {});
+	const sessions = useQuery(
+		api.sessions.listWithTasks,
+		() => queryArgs ?? 'skip'
+	);
 	const reportNotes = useQuery(api.sessions.listReportNotes, () =>
 		dateFrom && dateTo ? { startDate: dateFrom, endDate: dateTo } : 'skip'
 	);
@@ -180,7 +187,7 @@
 
 	// ── Report generation ──────────────────────────────────────────
 
-	function handleGenerateReport() {
+	async function handleGenerateReport() {
 		if (!canGenerateReport) return;
 
 		const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
@@ -227,6 +234,7 @@
 			theme: reportTheme
 		};
 
+		const { downloadReportPdf } = await import('$lib/utils/reportPdf');
 		downloadReportPdf(data);
 	}
 
@@ -463,6 +471,7 @@
 					theme: invTheme
 				};
 
+				const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
 				downloadInvoicePdf(pdfData);
 			}
 
@@ -511,7 +520,7 @@
 		createdAt: number;
 	}
 
-	function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
+	async function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
 		const pdfData: InvoiceData = {
 			invoiceNumber: inv.invoiceNumber,
 			createdAt: formatDate(inv.createdAt, timezone),
@@ -532,6 +541,7 @@
 			notes: inv.notes,
 			theme
 		};
+		const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
 		downloadInvoicePdf(pdfData);
 	}
 

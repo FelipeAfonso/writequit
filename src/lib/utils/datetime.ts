@@ -37,22 +37,33 @@ interface DateParts {
 	weekday: number; // 0=Sun … 6=Sat
 }
 
+const partsFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getPartsFormatter(tz: string): Intl.DateTimeFormat {
+	let fmt = partsFormatterCache.get(tz);
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat('en-US', {
+			timeZone: tz,
+			year: 'numeric',
+			month: 'numeric',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: 'numeric',
+			weekday: 'short',
+			hour12: false
+		});
+		partsFormatterCache.set(tz, fmt);
+	}
+	return fmt;
+}
+
 /**
  * Extract date/time parts for a UTC ms timestamp in a given timezone.
  *
- * Uses `Intl.DateTimeFormat` for correct DST handling.
+ * Uses a cached `Intl.DateTimeFormat` for correct DST handling.
  */
 function getPartsInTz(ms: number, tz: string): DateParts {
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: tz,
-		year: 'numeric',
-		month: 'numeric',
-		day: 'numeric',
-		hour: 'numeric',
-		minute: 'numeric',
-		weekday: 'short',
-		hour12: false
-	});
+	const fmt = getPartsFormatter(tz);
 
 	const parts = fmt.formatToParts(new Date(ms));
 	const map: Record<string, string> = {};
@@ -71,6 +82,14 @@ function getPartsInTz(ms: number, tz: string): DateParts {
 		minute: parseInt(map['minute'] ?? '0', 10),
 		weekday: weekday >= 0 ? weekday : 0
 	};
+}
+
+/**
+ * Get the day of week (0=Sun … 6=Sat) for a UTC ms timestamp in the
+ * given timezone, reusing the cached `Intl.DateTimeFormat` instance.
+ */
+export function getWeekdayInTz(ms: number, tz: string): number {
+	return getPartsInTz(ms, tz).weekday;
 }
 
 // ── Formatting functions ───────────────────────────────────────────
@@ -109,7 +128,8 @@ export function formatShortDate(ms: number, tz: string): string {
  * Format a UTC ms timestamp as `YYYY-MM-DD HH:MM` in the given timezone.
  */
 export function formatDateTime(ms: number, tz: string): string {
-	return `${formatDate(ms, tz)} ${formatTime(ms, tz)}`;
+	const { year, month, day, hour, minute } = getPartsInTz(ms, tz);
+	return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 }
 
 /**

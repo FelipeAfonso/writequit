@@ -1,8 +1,180 @@
-<script lang="ts">
+<script module lang="ts">
 	import { Marked } from 'marked';
-	import { createHighlighter, type Highlighter } from 'shiki';
 	import DOMPurify from 'dompurify';
+	import type { BundledLanguage, Highlighter } from 'shiki';
 
+	type ShikiModule = typeof import('shiki');
+
+	const SANITIZE_CONFIG = {
+		ADD_ATTR: ['style'] // shiki uses inline styles for colors
+	};
+
+	function escapeHtml(text: string): string {
+		return text
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;');
+	}
+
+	function renderPlainCode(text: string): string {
+		return `<pre><code>${escapeHtml(text)}</code></pre>`;
+	}
+
+	function normalizeLang(lang?: string): string {
+		if (!lang) return '';
+		const token = lang.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+		if (
+			!token ||
+			token === 'text' ||
+			token === 'plaintext' ||
+			token === 'txt'
+		) {
+			return '';
+		}
+		return token;
+	}
+
+	// Cached plain Marked instance for markdown without highlighted code blocks
+	const plainMarked = new Marked();
+	plainMarked.use({
+		renderer: {
+			code({ text }) {
+				return renderPlainCode(text);
+			}
+		}
+	});
+
+	// Shared Shiki module, highlighter, Marked renderer, and per-language load caches
+	let shikiModulePromise: Promise<ShikiModule> | null = null;
+	let highlighterPromise: Promise<Highlighter> | null = null;
+	let shikiMarked: Marked | null = null;
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- module-level non-reactive cache
+	const loadedLanguagePromises = new Map<string, Promise<boolean>>();
+
+	function getShikiModule(): Promise<ShikiModule> {
+		if (!shikiModulePromise) {
+			shikiModulePromise = import('shiki').catch((err) => {
+				shikiModulePromise = null;
+				throw err;
+			});
+		}
+		return shikiModulePromise;
+	}
+
+	function getHighlighter(): Promise<Highlighter> {
+		if (!highlighterPromise) {
+			highlighterPromise = getShikiModule()
+				.then(({ createHighlighter }) =>
+					createHighlighter({
+						themes: ['tokyo-night'],
+						langs: []
+					})
+				)
+				.catch((err) => {
+					highlighterPromise = null;
+					throw err;
+				});
+		}
+		return highlighterPromise;
+	}
+
+	function ensureLanguage(
+		highlighter: Highlighter,
+		lang: string
+	): Promise<boolean> {
+		if (highlighter.getLoadedLanguages().includes(lang)) {
+			return Promise.resolve(true);
+		}
+
+		const existing = loadedLanguagePromises.get(lang);
+		if (existing) return existing;
+
+		const promise = getShikiModule()
+			.then(async ({ bundledLanguages }) => {
+				if (!(lang in bundledLanguages)) {
+					return false;
+				}
+				await highlighter.loadLanguage(lang as BundledLanguage);
+				return true;
+			})
+			.catch(() => {
+				loadedLanguagePromises.delete(lang);
+				return false;
+			});
+
+		loadedLanguagePromises.set(lang, promise);
+		return promise;
+	}
+
+	function getShikiMarked(highlighter: Highlighter): Marked {
+		if (!shikiMarked) {
+			shikiMarked = new Marked();
+			shikiMarked.use({
+				renderer: {
+					code({ text, lang }) {
+						const normalized = normalizeLang(lang);
+						if (
+							!normalized ||
+							!highlighter.getLoadedLanguages().includes(normalized)
+						) {
+							return renderPlainCode(text);
+						}
+
+						return highlighter.codeToHtml(text, {
+							lang: normalized,
+							theme: 'tokyo-night'
+						});
+					}
+				}
+			});
+		}
+		return shikiMarked;
+	}
+
+	async function renderMarkdown(source: string): Promise<string> {
+		// Fast path: skip Shiki completely when there are no fenced code blocks
+		if (!source.includes('```') && !source.includes('~~~')) {
+			const raw = await plainMarked.parse(source);
+			return DOMPurify.sanitize(raw, SANITIZE_CONFIG);
+		}
+
+		const tokens = plainMarked.lexer(source);
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- local non-reactive collection
+		const langs = new Set<string>();
+		plainMarked.walkTokens(tokens, (token) => {
+			if (
+				token.type === 'code' &&
+				'lang' in token &&
+				typeof token.lang === 'string'
+			) {
+				const normalized = normalizeLang(token.lang);
+				if (normalized) langs.add(normalized);
+			}
+		});
+
+		if (langs.size === 0) {
+			const raw = plainMarked.parser(tokens);
+			return DOMPurify.sanitize(raw, SANITIZE_CONFIG);
+		}
+
+		let highlighter: Highlighter;
+		try {
+			highlighter = await getHighlighter();
+		} catch {
+			const raw = plainMarked.parser(tokens);
+			return DOMPurify.sanitize(raw, SANITIZE_CONFIG);
+		}
+
+		await Promise.all(
+			[...langs].map((lang) => ensureLanguage(highlighter, lang))
+		);
+
+		const raw = getShikiMarked(highlighter).parser(tokens);
+		return DOMPurify.sanitize(raw, SANITIZE_CONFIG);
+	}
+</script>
+
+<script lang="ts">
 	interface Props {
 		/** Raw markdown string to render. */
 		content: string;
@@ -12,73 +184,17 @@
 
 	let html = $state('');
 
-	// Lazy singleton highlighter
-	let highlighterPromise: Promise<Highlighter> | null = null;
-
-	function getHighlighter(): Promise<Highlighter> {
-		if (!highlighterPromise) {
-			highlighterPromise = createHighlighter({
-				themes: ['tokyo-night'],
-				langs: [
-					'typescript',
-					'javascript',
-					'html',
-					'css',
-					'json',
-					'bash',
-					'python',
-					'rust',
-					'go',
-					'sql',
-					'yaml',
-					'markdown',
-					'svelte',
-					'tsx',
-					'jsx'
-				]
-			});
-		}
-		return highlighterPromise;
-	}
-
-	async function renderMarkdown(source: string): Promise<string> {
-		const highlighter = await getHighlighter();
-		const loadedLangs = highlighter.getLoadedLanguages();
-
-		const md = new Marked();
-
-		md.use({
-			renderer: {
-				code({ text, lang }) {
-					const language = lang && loadedLangs.includes(lang) ? lang : 'text';
-
-					if (language === 'text') {
-						// Fallback: no highlighting, just escape HTML
-						const escaped = text
-							.replace(/&/g, '&amp;')
-							.replace(/</g, '&lt;')
-							.replace(/>/g, '&gt;');
-						return `<pre><code>${escaped}</code></pre>`;
-					}
-
-					return highlighter.codeToHtml(text, {
-						lang: language,
-						theme: 'tokyo-night'
-					});
-				}
+	$effect(() => {
+		let cancelled = false;
+		const source = content;
+		renderMarkdown(source).then((result) => {
+			if (!cancelled) {
+				html = result;
 			}
 		});
-
-		const raw = await md.parse(source);
-		return DOMPurify.sanitize(raw, {
-			ADD_ATTR: ['style'] // shiki uses inline styles for colors
-		});
-	}
-
-	$effect(() => {
-		renderMarkdown(content).then((result) => {
-			html = result;
-		});
+		return () => {
+			cancelled = true;
+		};
 	});
 </script>
 
