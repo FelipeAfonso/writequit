@@ -187,55 +187,67 @@
 
 	// ── Report generation ──────────────────────────────────────────
 
+	let reportGenerating = $state(false);
+	let reportError = $state('');
+
 	async function handleGenerateReport() {
-		if (!canGenerateReport) return;
+		if (!canGenerateReport || reportGenerating) return;
+		reportGenerating = true;
+		reportError = '';
 
-		const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
-			date: g.date,
-			label: g.label,
-			totalMs: g.totalMs,
-			sessions: g.sessions.map((s) => ({
-				startTime: s.startTime,
-				endTime: s.endTime,
-				description: s.description,
-				tags: s.tags.map((t) => ({
-					name: t.name,
-					color: t.color,
-					type: t.type
-				})),
-				tasks: s.tasks.map((t) => ({ title: t.title, status: t.status }))
-			}))
-		}));
-
-		const notesForPdf: ReportNote[] = includeAgentNotes
-			? noteList.map((n) => ({
-					startDate: n.startDate,
-					endDate: n.endDate,
-					title: n.title,
-					content: n.content,
-					source: n.source,
-					tags: n.tags.map((t) => ({
+		try {
+			const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
+				date: g.date,
+				label: g.label,
+				totalMs: g.totalMs,
+				sessions: g.sessions.map((s) => ({
+					startTime: s.startTime,
+					endTime: s.endTime,
+					description: s.description,
+					tags: s.tags.map((t) => ({
 						name: t.name,
 						color: t.color,
 						type: t.type
-					}))
+					})),
+					tasks: s.tasks.map((t) => ({ title: t.title, status: t.status }))
 				}))
-			: [];
+			}));
 
-		const data: ReportData = {
-			userName: user.data?.name ?? user.data?.email ?? 'Unknown',
-			startDate: dateFrom,
-			endDate: dateTo,
-			timezone,
-			groups: reportGroups,
-			notes: notesForPdf,
-			totalMs,
-			totalSessions,
-			theme: reportTheme
-		};
+			const notesForPdf: ReportNote[] = includeAgentNotes
+				? noteList.map((n) => ({
+						startDate: n.startDate,
+						endDate: n.endDate,
+						title: n.title,
+						content: n.content,
+						source: n.source,
+						tags: n.tags.map((t) => ({
+							name: t.name,
+							color: t.color,
+							type: t.type
+						}))
+					}))
+				: [];
 
-		const { downloadReportPdf } = await import('$lib/utils/reportPdf');
-		downloadReportPdf(data);
+			const reportData: ReportData = {
+				userName: user.data?.name ?? user.data?.email ?? 'Unknown',
+				startDate: dateFrom,
+				endDate: dateTo,
+				timezone,
+				groups: reportGroups,
+				notes: notesForPdf,
+				totalMs,
+				totalSessions,
+				theme: reportTheme
+			};
+
+			const { downloadReportPdf } = await import('$lib/utils/reportPdf');
+			downloadReportPdf(reportData);
+		} catch (err) {
+			reportError =
+				err instanceof Error ? err.message : 'failed to generate report PDF';
+		} finally {
+			reportGenerating = false;
+		}
 	}
 
 	// ── Invoice creation ───────────────────────────────────────────
@@ -520,29 +532,43 @@
 		createdAt: number;
 	}
 
+	let downloadingInvoiceId = $state<string | null>(null);
+
 	async function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
-		const pdfData: InvoiceData = {
-			invoiceNumber: inv.invoiceNumber,
-			createdAt: formatDate(inv.createdAt, timezone),
-			startDate: formatDate(inv.startDate, timezone),
-			endDate: formatDate(inv.endDate, timezone),
-			fromName: inv.fromName,
-			fromEmail: inv.fromEmail,
-			fromAddress: inv.fromAddress,
-			clientName: inv.clientName,
-			clientAddress: inv.clientAddress,
-			hourlyRate: inv.hourlyRate,
-			currency: inv.currency,
-			lineItems: inv.lineItems,
-			subtotal: inv.subtotal,
-			total: inv.total,
-			paymentTerms: inv.paymentTerms,
-			dueDate: inv.dueDate ? formatDate(inv.dueDate, timezone) : undefined,
-			notes: inv.notes,
-			theme
-		};
-		const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
-		downloadInvoicePdf(pdfData);
+		if (downloadingInvoiceId === inv._id) return;
+		downloadingInvoiceId = inv._id;
+		invoiceError = '';
+		try {
+			const pdfData: InvoiceData = {
+				invoiceNumber: inv.invoiceNumber,
+				createdAt: formatDate(inv.createdAt, timezone),
+				startDate: formatDate(inv.startDate, timezone),
+				endDate: formatDate(inv.endDate, timezone),
+				fromName: inv.fromName,
+				fromEmail: inv.fromEmail,
+				fromAddress: inv.fromAddress,
+				clientName: inv.clientName,
+				clientAddress: inv.clientAddress,
+				hourlyRate: inv.hourlyRate,
+				currency: inv.currency,
+				lineItems: inv.lineItems,
+				subtotal: inv.subtotal,
+				total: inv.total,
+				paymentTerms: inv.paymentTerms,
+				dueDate: inv.dueDate ? formatDate(inv.dueDate, timezone) : undefined,
+				notes: inv.notes,
+				theme
+			};
+			const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
+			downloadInvoicePdf(pdfData);
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to download invoice PDF';
+		} finally {
+			if (downloadingInvoiceId === inv._id) {
+				downloadingInvoiceId = null;
+			}
+		}
 	}
 
 	// ── Follow-up invoice (pre-fill from existing) ────────────────
@@ -1001,13 +1027,17 @@
 					<button
 						type="button"
 						class="cursor-copy border border-primary px-3 py-1.5 font-mono text-xs text-primary transition-colors hover:bg-primary hover:text-bg-dark disabled:cursor-not-allowed disabled:opacity-50"
-						disabled={!canGenerateReport}
+						disabled={!canGenerateReport || reportGenerating}
 						onclick={handleGenerateReport}
 					>
-						:report
+						{reportGenerating ? 'generating...' : ':report'}
 					</button>
 				</div>
 			</div>
+
+			{#if reportError}
+				<p class="font-mono text-xs text-red">{reportError}</p>
+			{/if}
 
 			{#if sessions.isLoading}
 				<div class="py-4 text-center font-mono text-sm text-fg-muted">
@@ -1222,11 +1252,14 @@
 								<!-- Download -->
 								<button
 									type="button"
-									class="cursor-copy border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary"
+									class="cursor-copy border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-wait disabled:opacity-50"
 									title="download PDF"
+									disabled={downloadingInvoiceId === invRecord._id}
 									onclick={() => redownloadInvoice(invRecord, dlTheme)}
 								>
-									download
+									{downloadingInvoiceId === invRecord._id
+										? 'generating...'
+										: 'download'}
 								</button>
 
 								<!-- Edit -->

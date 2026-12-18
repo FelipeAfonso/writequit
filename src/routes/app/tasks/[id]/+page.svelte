@@ -4,6 +4,7 @@
 	import { getContext } from 'svelte';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import { useAuthState } from '$lib/auth';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
 	import {
@@ -23,6 +24,7 @@
 	const getTz = getContext<TimezoneGetter>(TIMEZONE_CTX);
 	let timezone = $derived(getTz());
 	const client = useConvexClient();
+	const auth = useAuthState();
 
 	let taskId = $derived(page.params.id);
 
@@ -53,11 +55,19 @@
 
 	// Mark board comments as seen when they load
 	$effect(() => {
-		if (boardComments.data && boardComments.data.length > 0) {
-			client.mutation(api.boards.markTaskCommentsSeen, {
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any
-				taskId: taskId as any
-			});
+		if (
+			auth.isAuthenticated &&
+			boardComments.data &&
+			boardComments.data.length > 0
+		) {
+			client
+				.mutation(api.boards.markTaskCommentsSeen, {
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+					taskId: taskId as any
+				})
+				.catch((error) => {
+					console.error('Failed to mark comments seen:', error);
+				});
 		}
 	});
 

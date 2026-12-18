@@ -88,7 +88,7 @@
 
 	// Track whether vim is currently mounted into the editor compartment
 	// (avoids redundant reconfiguration that would reset INSERT -> NORMAL)
-	let vimActive = false;
+	let vimActive = $state(false);
 	let destroyed = false;
 
 	/**
@@ -398,7 +398,7 @@
 	></div>
 
 	<!-- Vim status line -->
-	{#if viMode}
+	{#if viMode && vimActive}
 		<div
 			class="-mt-2 flex items-center justify-between border-x border-b border-border bg-surface-1 px-2 py-0.5"
 		>

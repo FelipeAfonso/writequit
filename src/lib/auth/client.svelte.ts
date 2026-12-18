@@ -34,6 +34,7 @@ export interface AuthState {
 export interface AuthActions {
 	signIn(): Promise<void>;
 	signOut(): Promise<void>;
+	ensureInitialized(): void;
 }
 
 interface WorkOSAuthContext {
@@ -100,7 +101,9 @@ export function setupWorkOSAuth(
 	// ── Store the current access token ───────────────────────────
 	let currentAccessToken: string | null = null;
 	let clientPromise: Promise<AuthKitClient> | null = null;
+	let initPromise: Promise<void> | null = null;
 	let hasInitialized = false;
+	let authAttached = false;
 	let inFlightSyncKey: string | null = null;
 
 	// ── Lazy AuthKit client loader ───────────────────────────────
@@ -124,7 +127,6 @@ export function setupWorkOSAuth(
 						currentAccessToken = accessToken;
 						syncTokenCookie(accessToken);
 						isAuthenticated = true;
-						registerConvexAuth();
 						await storeUser(convexUrl, accessToken, user);
 					},
 					// Keep the JWT cookie in sync whenever the SDK auto-refreshes
@@ -148,41 +150,52 @@ export function setupWorkOSAuth(
 
 	// ── Initialize AuthKit client ────────────────────────────────
 
-	async function initialize() {
-		if (hasInitialized) return;
+	function initialize(): Promise<void> {
+		if (initPromise) return initPromise;
 		hasInitialized = true;
 		isLoading = true;
-		try {
-			const client = await ensureAuthkitClient();
+		initPromise = (async () => {
+			try {
+				const client = await ensureAuthkitClient();
 
-			const user = client.getUser();
-			if (user) {
-				const token = await client.getAccessToken();
-				currentAccessToken = token;
-				syncTokenCookie(token);
-				isAuthenticated = true;
+				const user = client.getUser();
+				if (user) {
+					const token = await client.getAccessToken();
+					currentAccessToken = token;
+					syncTokenCookie(token);
+					isAuthenticated = true;
 
-				// Wire up Convex auth
-				registerConvexAuth();
-
-				// Upsert user document in Convex in the background
-				void storeUser(convexUrl, token, user);
-			} else {
+					// Upsert user document in Convex in the background
+					void storeUser(convexUrl, token, user);
+				} else {
+					currentAccessToken = null;
+					syncTokenCookie(null);
+					isAuthenticated = false;
+				}
+			} catch (error) {
+				console.error('Failed to initialize WorkOS AuthKit:', error);
 				currentAccessToken = null;
 				syncTokenCookie(null);
 				isAuthenticated = false;
-
-				// Clear Convex auth
-				registerConvexAuth();
+			} finally {
+				isLoading = false;
 			}
-		} catch (error) {
-			console.error('Failed to initialize WorkOS AuthKit:', error);
-			currentAccessToken = null;
-			syncTokenCookie(null);
-			isAuthenticated = false;
+		})();
+		return initPromise;
+	}
+
+	/**
+	 * Attach Convex auth synchronously before any child page mounts so the
+	 * Convex WebSocket stays paused until WorkOS auth resolves, preventing
+	 * ungated queries from briefly returning unauthenticated results.
+	 */
+	function ensureInitialized() {
+		if (typeof window === 'undefined') return;
+		if (!hasInitialized) {
+			void initialize();
+		}
+		if (!authAttached) {
 			registerConvexAuth();
-		} finally {
-			isLoading = false;
 		}
 	}
 
@@ -191,8 +204,12 @@ export function setupWorkOSAuth(
 	 * client so it can authenticate WebSocket requests.
 	 */
 	function registerConvexAuth() {
+		authAttached = true;
 		convexClient.setAuth(
 			async ({ forceRefreshToken }) => {
+				if (initPromise) {
+					await initPromise;
+				}
 				if (!authkitClient || !isAuthenticated) return null;
 
 				if (forceRefreshToken) {
@@ -212,13 +229,12 @@ export function setupWorkOSAuth(
 				return currentAccessToken;
 			},
 			(isAuthd) => {
-				if (!isAuthd && isAuthenticated) {
+				if (!isAuthd && isAuthenticated && !isLoading) {
 					// Server rejected our token
 					currentAccessToken = null;
 					syncTokenCookie(null);
 					isAuthenticated = false;
 				}
-				isLoading = false;
 			}
 		);
 	}
@@ -286,11 +302,15 @@ export function setupWorkOSAuth(
 		}
 	}
 
-	// Start initialization only when the current route requires auth
+	// Start initialization synchronously on auth routes so Convex pauses the
+	// socket before child pages subscribe, and also watch route transitions.
 	const shouldInitialize = options?.shouldInitialize ?? (() => true);
+	if (typeof window !== 'undefined' && shouldInitialize()) {
+		ensureInitialized();
+	}
 	$effect(() => {
 		if (!hasInitialized && shouldInitialize()) {
-			initialize();
+			ensureInitialized();
 		}
 	});
 
@@ -316,7 +336,10 @@ export function setupWorkOSAuth(
 		currentAccessToken = null;
 		syncTokenCookie(null);
 		isAuthenticated = false;
-		registerConvexAuth();
+		hasInitialized = false;
+		initPromise = null;
+		authAttached = false;
+		convexClient.setAuth(async () => null);
 	}
 
 	// ── Expose via context ───────────────────────────────────────
@@ -334,7 +357,8 @@ export function setupWorkOSAuth(
 		},
 		actions: {
 			signIn,
-			signOut
+			signOut,
+			ensureInitialized
 		}
 	};
 

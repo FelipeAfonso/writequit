@@ -12,6 +12,7 @@
 	 */
 	import { goto } from '$app/navigation';
 	import { useAuthState } from '$lib/auth';
+	import '$lib/styles/app-fonts.css';
 
 	const auth = useAuthState();
 

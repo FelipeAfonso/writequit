@@ -837,7 +837,13 @@
 						</button>
 					</div>
 
-					{#if filteredLinkable.length > 0}
+					{#if allTasks.isLoading || allTasks.data === undefined}
+						<p
+							class="animate-pulse py-2 text-center font-mono text-xs text-fg-muted"
+						>
+							loading...
+						</p>
+					{:else if filteredLinkable.length > 0}
 						<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
 							{#each filteredLinkable as task (task._id)}
 								<button

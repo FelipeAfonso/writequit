@@ -16,8 +16,12 @@
 	let { data, children } = $props();
 
 	const auth = useAuthState();
-	const { signOut } = useAuthActions();
+	const { signOut, ensureInitialized } = useAuthActions();
 	const client = useConvexClient();
+
+	// Ensure Convex auth is attached synchronously before any child page
+	// subscribes, including after client-side navigation from `/`.
+	ensureInitialized();
 
 	// ── Admin check ─────────────────────────────────────────────────
 	const adminQuery = useQuery(api.admin.isAdmin, () =>
