@@ -18,7 +18,7 @@
 		initialData: data.preloaded?.user
 	}));
 	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.preloaded?.settings
+		initialData: data.layoutPreloaded?.settings
 	}));
 
 	// ── Profile state ──────────────────────────────────────────────

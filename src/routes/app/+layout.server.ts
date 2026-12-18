@@ -5,7 +5,7 @@ import type { LayoutServerLoad } from './$types';
 export const load: LayoutServerLoad = async ({ cookies }) => {
 	const client = createServerConvexClient(cookies);
 	if (!client) {
-		return { preloaded: {} };
+		return { hasAuth: false, layoutPreloaded: {} };
 	}
 
 	try {
@@ -15,11 +15,12 @@ export const load: LayoutServerLoad = async ({ cookies }) => {
 		]);
 
 		return {
-			preloaded: { settings, activeSession }
+			hasAuth: true,
+			layoutPreloaded: { settings, activeSession }
 		};
 	} catch (err) {
 		// Token expired or invalid — fall back to client-side loading
 		console.error('SSR preload failed:', err);
-		return { preloaded: {} };
+		return { hasAuth: false, layoutPreloaded: {} };
 	}
 };

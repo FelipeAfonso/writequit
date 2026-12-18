@@ -28,7 +28,7 @@
 
 	// Server-side user settings for vi mode
 	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.preloaded?.settings
+		initialData: data.layoutPreloaded?.settings
 	}));
 	let viMode = $derived(userSettings.data?.viMode ?? false);
 

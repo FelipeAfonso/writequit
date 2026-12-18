@@ -62,7 +62,7 @@
 
 	// Active session query
 	const activeSession = useQuery(api.sessions.active, {}, () => ({
-		initialData: data.preloaded?.activeSession
+		initialData: data.layoutPreloaded?.activeSession
 	}));
 
 	let sortedTags = $derived(allTags.data ? sortTags(allTags.data) : []);
@@ -137,6 +137,13 @@
 
 	// Flat list of all sessions for keyboard nav
 	let flatSessions = $derived(grouped.flatMap((g) => g.sessions));
+	let flatIndexById = $derived.by(() => {
+		const map = new SvelteMap<string, number>();
+		for (let i = 0; i < flatSessions.length; i++) {
+			map.set(flatSessions[i]._id, i);
+		}
+		return map;
+	});
 
 	// Two-key sequence tracking (for gg, dd, t N)
 	let lastKey = $state('');
@@ -569,8 +576,6 @@
 			to track time.
 		</div>
 	{:else}
-		{@const getFlatIdx = (session: SessionData) =>
-			flatSessions.indexOf(session)}
 		<div class="flex flex-col gap-4">
 			{#each grouped as group (group.date)}
 				<!-- Day header -->
@@ -586,7 +591,7 @@
 				<!-- Sessions in this day -->
 				<div class="flex flex-col gap-1">
 					{#each group.sessions as session (session._id)}
-						{@const flatIdx = getFlatIdx(session)}
+						{@const flatIdx = flatIndexById.get(session._id) ?? -1}
 						<div class="relative">
 							<SessionCard
 								{session}

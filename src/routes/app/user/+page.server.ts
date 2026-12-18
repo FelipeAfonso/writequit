@@ -7,13 +7,10 @@ export const load: PageServerLoad = async ({ cookies }) => {
 	if (!client) return { preloaded: {} };
 
 	try {
-		const [user, settings] = await Promise.all([
-			client.query(api.users.currentUser),
-			client.query(api.users.getSettings)
-		]);
+		const user = await client.query(api.users.currentUser);
 
 		return {
-			preloaded: { user, settings }
+			preloaded: { user }
 		};
 	} catch {
 		return { preloaded: {} };

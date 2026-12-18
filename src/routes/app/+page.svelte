@@ -29,7 +29,13 @@
 	let isSearching = $derived(searchQuery.length > 0);
 
 	// ── Server-side user settings ──────────────────────────────────
-	const userSettings = useQuery(api.users.getSettings, {});
+	const userSettings = useQuery(
+		api.users.getSettings,
+		() => (auth.isAuthenticated ? {} : 'skip'),
+		() => ({
+			initialData: data.layoutPreloaded?.settings
+		})
+	);
 
 	// Apply server defaults to the local settings once on load
 	$effect(() => {
@@ -38,7 +44,9 @@
 		}
 	});
 
-	let viMode = $derived(userSettings.data?.viMode ?? false);
+	let viMode = $derived(
+		userSettings.data?.viMode ?? data.layoutPreloaded?.settings?.viMode ?? false
+	);
 
 	// Register page-specific command actions
 	$effect(() => {
@@ -83,7 +91,7 @@
 	/** Reactive Set view of the persisted tag IDs. */
 	let activeTagIds = $derived(new SvelteSet(settings.activeTagIds));
 
-	const PAGE_SIZE = 10;
+	const PAGE_SIZE = 25;
 
 	/** Build query args based on the active status filter. */
 	let statusArg = $derived(
@@ -164,9 +172,7 @@
 	 * always appear above inbox.  Uses the shared comparator from taskSort.
 	 */
 	let sortedTasks = $derived.by(() => {
-		return [...filteredTasks].sort((a: any, b: any) =>
-			compareTasks(a, b, getTag)
-		);
+		return [...filteredTasks].sort((a, b) => compareTasks(a, b, getTag));
 	});
 
 	// ── Auto-load for tag filtering ──────────────────────────────────

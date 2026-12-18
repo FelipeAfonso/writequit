@@ -9,13 +9,17 @@
  * user document in Convex.
  */
 import { getContext, setContext } from 'svelte';
-import { createClient } from '@workos-inc/authkit-js';
+import type { createClient } from '@workos-inc/authkit-js';
 import type { ConvexClient } from 'convex/browser';
 import { ConvexHttpClient } from 'convex/browser';
 
 // Cookie name used to mirror the access token so SvelteKit server load
 // functions can read it and prefetch Convex data during SSR.
 export const JWT_COOKIE_NAME = '__:wq_convex_jwt';
+
+const USER_SYNCED_KEY = 'wq:user-synced';
+
+type AuthKitClient = Awaited<ReturnType<typeof createClient>>;
 
 // ── Context key ────────────────────────────────────────────────────
 const AUTH_CONTEXT_KEY = '$$_workosAuth';
@@ -78,51 +82,78 @@ function syncTokenCookie(token: string | null) {
  * - Reactive auth state available via `useAuthState()` and `useAuthActions()`
  * - User document upsert in Convex after authentication
  */
+export interface SetupWorkOSAuthOptions {
+	shouldInitialize?: () => boolean;
+}
+
 export function setupWorkOSAuth(
 	convexClient: ConvexClient,
 	clientId: string,
-	convexUrl: string
+	convexUrl: string,
+	options?: SetupWorkOSAuthOptions
 ) {
 	// ── Reactive state ───────────────────────────────────────────
 	let isLoading = $state(true);
 	let isAuthenticated = $state(false);
-	let authkitClient: Awaited<ReturnType<typeof createClient>> | null =
-		$state(null);
+	let authkitClient: AuthKitClient | null = $state(null);
 
 	// ── Store the current access token ───────────────────────────
 	let currentAccessToken: string | null = null;
+	let clientPromise: Promise<AuthKitClient> | null = null;
+	let hasInitialized = false;
+	let inFlightSyncKey: string | null = null;
+
+	// ── Lazy AuthKit client loader ───────────────────────────────
+
+	async function ensureAuthkitClient(): Promise<AuthKitClient> {
+		if (authkitClient) return authkitClient;
+		if (!clientPromise) {
+			clientPromise = (async () => {
+				const { createClient } = await import('@workos-inc/authkit-js');
+				const client = await createClient(clientId, {
+					redirectUri: `${window.location.origin}/callback`,
+					// Force devMode so the refresh token is stored in localStorage
+					// instead of relying on a third-party cookie from api.workos.com
+					// (which modern browsers block). Without this, sessions don't
+					// survive page reloads in production.
+					devMode: true,
+					// Called right after the auth code exchange on the redirect
+					// back from WorkOS. This is the earliest moment we have
+					// both the access token and user profile data.
+					async onRedirectCallback({ user, accessToken }) {
+						currentAccessToken = accessToken;
+						syncTokenCookie(accessToken);
+						isAuthenticated = true;
+						registerConvexAuth();
+						await storeUser(convexUrl, accessToken, user);
+					},
+					// Keep the JWT cookie in sync whenever the SDK auto-refreshes
+					// the access token, so SSR auth guards always have a valid token.
+					onRefresh({ accessToken, user }) {
+						currentAccessToken = accessToken;
+						syncTokenCookie(accessToken);
+						// Also sync profile in case it changed
+						void storeUser(convexUrl, accessToken, user);
+					}
+				});
+				authkitClient = client;
+				return client;
+			})().catch((error) => {
+				clientPromise = null;
+				throw error;
+			});
+		}
+		return clientPromise;
+	}
 
 	// ── Initialize AuthKit client ────────────────────────────────
 
 	async function initialize() {
+		if (hasInitialized) return;
+		hasInitialized = true;
+		isLoading = true;
 		try {
-			const client = await createClient(clientId, {
-				redirectUri: `${window.location.origin}/callback`,
-				// Force devMode so the refresh token is stored in localStorage
-				// instead of relying on a third-party cookie from api.workos.com
-				// (which modern browsers block). Without this, sessions don't
-				// survive page reloads in production.
-				devMode: true,
-				// Called right after the auth code exchange on the redirect
-				// back from WorkOS. This is the earliest moment we have
-				// both the access token and user profile data.
-				async onRedirectCallback({ user, accessToken }) {
-					currentAccessToken = accessToken;
-					syncTokenCookie(accessToken);
-					isAuthenticated = true;
-					registerConvexAuth();
-					await storeUser(convexUrl, accessToken, user);
-				},
-				// Keep the JWT cookie in sync whenever the SDK auto-refreshes
-				// the access token, so SSR auth guards always have a valid token.
-				onRefresh({ accessToken, user }) {
-					currentAccessToken = accessToken;
-					syncTokenCookie(accessToken);
-					// Also sync profile in case it changed
-					storeUser(convexUrl, accessToken, user);
-				}
-			});
-			authkitClient = client;
+			const client = await ensureAuthkitClient();
 
 			const user = client.getUser();
 			if (user) {
@@ -134,8 +165,8 @@ export function setupWorkOSAuth(
 				// Wire up Convex auth
 				registerConvexAuth();
 
-				// Upsert user document in Convex
-				await storeUser(convexUrl, token, user);
+				// Upsert user document in Convex in the background
+				void storeUser(convexUrl, token, user);
 			} else {
 				currentAccessToken = null;
 				syncTokenCookie(null);
@@ -211,45 +242,77 @@ export function setupWorkOSAuth(
 			profilePictureUrl: string | null;
 		}
 	) {
+		const name =
+			[user.firstName, user.lastName].filter(Boolean).join(' ') || undefined;
+		const args = {
+			name,
+			email: user.email,
+			image: user.profilePictureUrl ?? undefined
+		};
+		const serialized = JSON.stringify(args);
+
+		if (typeof sessionStorage !== 'undefined') {
+			try {
+				if (sessionStorage.getItem(USER_SYNCED_KEY) === serialized) {
+					return;
+				}
+			} catch {
+				// Ignore storage read errors
+			}
+		}
+
+		if (inFlightSyncKey === serialized) {
+			return;
+		}
+
+		inFlightSyncKey = serialized;
 		try {
-			const name =
-				[user.firstName, user.lastName].filter(Boolean).join(' ') || undefined;
-			const args = {
-				name,
-				email: user.email,
-				image: user.profilePictureUrl ?? undefined
-			};
 			const httpClient = new ConvexHttpClient(url);
 			httpClient.setAuth(token);
 			await httpClient.mutation('users:store' as never, args as never);
+			if (typeof sessionStorage !== 'undefined') {
+				try {
+					sessionStorage.setItem(USER_SYNCED_KEY, serialized);
+				} catch {
+					// Ignore storage write errors
+				}
+			}
 		} catch (error) {
 			console.error('Failed to store user in Convex:', error);
+		} finally {
+			if (inFlightSyncKey === serialized) {
+				inFlightSyncKey = null;
+			}
 		}
 	}
 
-	// Start initialization
+	// Start initialization only when the current route requires auth
+	const shouldInitialize = options?.shouldInitialize ?? (() => true);
 	$effect(() => {
-		initialize();
+		if (!hasInitialized && shouldInitialize()) {
+			initialize();
+		}
 	});
 
 	// ── Sign in ──────────────────────────────────────────────────
 
 	async function signIn(): Promise<void> {
-		if (!authkitClient) {
-			console.error('AuthKit client not initialized');
-			return;
-		}
-		await authkitClient.signIn();
+		const client = await ensureAuthkitClient();
+		await client.signIn();
 	}
 
 	// ── Sign out ─────────────────────────────────────────────────
 
 	async function signOut(): Promise<void> {
-		if (!authkitClient) {
-			console.error('AuthKit client not initialized');
-			return;
+		const client = await ensureAuthkitClient();
+		if (typeof sessionStorage !== 'undefined') {
+			try {
+				sessionStorage.removeItem(USER_SYNCED_KEY);
+			} catch {
+				// Ignore storage errors
+			}
 		}
-		await authkitClient.signOut();
+		await client.signOut();
 		currentAccessToken = null;
 		syncTokenCookie(null);
 		isAuthenticated = false;
