@@ -171,15 +171,19 @@
 					isAuthenticated = true;
 					isLoading = false;
 
-					// Persist to localStorage
+					// Persist to localStorage (ignore quota/privacy-mode errors)
 					if (typeof window !== 'undefined') {
-						localStorage.setItem(
-							STORAGE_KEY,
-							JSON.stringify({
-								password: pw,
-								displayName: name
-							})
-						);
+						try {
+							localStorage.setItem(
+								STORAGE_KEY,
+								JSON.stringify({
+									password: pw,
+									displayName: name
+								})
+							);
+						} catch {
+							// Ignore storage write errors
+						}
 					}
 
 					// Subscribe to chat and active session on the same client

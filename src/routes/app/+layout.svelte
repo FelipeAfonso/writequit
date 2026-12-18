@@ -232,7 +232,10 @@
 				showTutorial = true;
 			},
 			linkTaskToSession: async (taskId: string) => {
-				const active = activeSessionData;
+				const active =
+					activeSession.data !== undefined
+						? activeSession.data
+						: await client.query(api.sessions.active, {});
 				if (!active) throw new Error('No timer is running');
 				await client.mutation(api.sessions.linkTask, {
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
