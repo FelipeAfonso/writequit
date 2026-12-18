@@ -84,7 +84,7 @@
 		initialData: data.preloaded?.user
 	}));
 	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.preloaded?.settings
+		initialData: data.layoutPreloaded?.settings
 	}));
 	const invoices = useQuery(api.invoices.list, {}, () => ({
 		initialData: data.preloaded?.invoices
