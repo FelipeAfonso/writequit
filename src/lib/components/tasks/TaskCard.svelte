@@ -69,6 +69,7 @@
 
 <a
 	{href}
+	data-sveltekit-preload-data="tap"
 	class="group flex w-full items-start gap-3 border px-3 py-2.5 font-mono no-underline transition-colors {selected
 		? 'border-primary bg-surface-1'
 		: 'border-border bg-surface-0 hover:border-border-highlight hover:bg-surface-1'}"

@@ -44,6 +44,36 @@ async function getUserTimezone(
 	return settings?.timezone ?? 'UTC';
 }
 
+/** Batch-fetch unique tag documents into a lookup map. */
+async function fetchTagMap(
+	ctx: QueryCtx | MutationCtx,
+	tagIds: Iterable<Id<'tags'>>
+): Promise<Map<Id<'tags'>, Doc<'tags'>>> {
+	const uniqueIds = [...new Set(tagIds)];
+	const docs = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+	const map = new Map<Id<'tags'>, Doc<'tags'>>();
+	for (let i = 0; i < uniqueIds.length; i++) {
+		const doc = docs[i];
+		if (doc !== null) map.set(uniqueIds[i], doc);
+	}
+	return map;
+}
+
+/** Batch-fetch unique task documents into a lookup map. */
+async function fetchTaskMap(
+	ctx: QueryCtx | MutationCtx,
+	taskIds: Iterable<Id<'tasks'>>
+): Promise<Map<Id<'tasks'>, Doc<'tasks'>>> {
+	const uniqueIds = [...new Set(taskIds)];
+	const docs = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+	const map = new Map<Id<'tasks'>, Doc<'tasks'>>();
+	for (let i = 0; i < uniqueIds.length; i++) {
+		const doc = docs[i];
+		if (doc !== null) map.set(uniqueIds[i], doc);
+	}
+	return map;
+}
+
 /** Fetch sessions for a user with optional time/tag filters, newest first. */
 async function querySessionsCore(
 	ctx: QueryCtx | MutationCtx,
@@ -65,6 +95,7 @@ async function querySessionsCore(
 					.gte('startTime', args.startAfter!)
 					.lte('startTime', args.startBefore!)
 			)
+			.order('desc')
 			.collect();
 	} else if (args.startAfter !== undefined) {
 		sessions = await ctx.db
@@ -72,6 +103,7 @@ async function querySessionsCore(
 			.withIndex('by_userId_startTime', (q) =>
 				q.eq('userId', userId).gte('startTime', args.startAfter!)
 			)
+			.order('desc')
 			.collect();
 	} else if (args.startBefore !== undefined) {
 		sessions = await ctx.db
@@ -79,11 +111,13 @@ async function querySessionsCore(
 			.withIndex('by_userId_startTime', (q) =>
 				q.eq('userId', userId).lte('startTime', args.startBefore!)
 			)
+			.order('desc')
 			.collect();
 	} else {
 		sessions = await ctx.db
 			.query('sessions')
 			.withIndex('by_userId_startTime', (q) => q.eq('userId', userId))
+			.order('desc')
 			.collect();
 	}
 
@@ -91,7 +125,6 @@ async function querySessionsCore(
 		sessions = sessions.filter((s) => s.tagIds.includes(args.tagId!));
 	}
 
-	sessions.sort((a, b) => b.startTime - a.startTime);
 	return sessions;
 }
 
@@ -273,18 +306,18 @@ export const list = query({
 
 		const sessions = await querySessionsCore(ctx, user._id, args);
 
-		// Resolve tags for each session
-		return Promise.all(
-			sessions.map(async (session) => {
-				const tags = await Promise.all(
-					session.tagIds.map((id) => ctx.db.get(id))
-				);
-				return {
-					...session,
-					tags: tags.filter((t) => t !== null)
-				};
-			})
+		// Resolve tags once across all sessions
+		const tagMap = await fetchTagMap(
+			ctx,
+			sessions.flatMap((s) => s.tagIds)
 		);
+
+		return sessions.map((session) => ({
+			...session,
+			tags: session.tagIds
+				.map((id) => tagMap.get(id))
+				.filter((t): t is Doc<'tags'> => t !== undefined)
+		}));
 	}
 });
 
@@ -306,22 +339,27 @@ export const listWithTasks = query({
 
 		const sessions = await querySessionsCore(ctx, user._id, args);
 
-		// Resolve tags AND tasks for each session
-		return Promise.all(
-			sessions.map(async (session) => {
-				const tags = await Promise.all(
-					session.tagIds.map((id) => ctx.db.get(id))
-				);
-				const tasks = await Promise.all(
-					session.taskIds.map((id) => ctx.db.get(id))
-				);
-				return {
-					...session,
-					tags: tags.filter((t) => t !== null),
-					tasks: tasks.filter((t) => t !== null)
-				};
-			})
-		);
+		// Resolve tags AND tasks once across all sessions
+		const [tagMap, taskMap] = await Promise.all([
+			fetchTagMap(
+				ctx,
+				sessions.flatMap((s) => s.tagIds)
+			),
+			fetchTaskMap(
+				ctx,
+				sessions.flatMap((s) => s.taskIds)
+			)
+		]);
+
+		return sessions.map((session) => ({
+			...session,
+			tags: session.tagIds
+				.map((id) => tagMap.get(id))
+				.filter((t): t is Doc<'tags'> => t !== undefined),
+			tasks: session.taskIds
+				.map((id) => taskMap.get(id))
+				.filter((t): t is Doc<'tasks'> => t !== undefined)
+		}));
 	}
 });
 
@@ -511,14 +549,12 @@ export async function getActiveSession(
 	ctx: MutationCtx | QueryCtx,
 	userId: Id<'users'>
 ) {
-	// Query all sessions for this user and find the one without endTime.
-	// We iterate newest-first so we find it quickly.
-	const sessions = await ctx.db
+	return await ctx.db
 		.query('sessions')
-		.withIndex('by_userId', (q) => q.eq('userId', userId))
-		.collect();
-
-	return sessions.find((s) => s.endTime === undefined) ?? null;
+		.withIndex('by_userId_endTime', (q) =>
+			q.eq('userId', userId).eq('endTime', undefined)
+		)
+		.first();
 }
 
 /**
@@ -607,15 +643,17 @@ async function queryReportNotesCore(
 		return a.createdAt - b.createdAt;
 	});
 
-	return await Promise.all(
-		notes.map(async (note) => {
-			const tags = await Promise.all(note.tagIds.map((id) => ctx.db.get(id)));
-			return {
-				...note,
-				tags: tags.filter((t): t is Doc<'tags'> => t !== null)
-			};
-		})
+	const tagMap = await fetchTagMap(
+		ctx,
+		notes.flatMap((n) => n.tagIds)
 	);
+
+	return notes.map((note) => ({
+		...note,
+		tags: note.tagIds
+			.map((id) => tagMap.get(id))
+			.filter((t): t is Doc<'tags'> => t !== undefined)
+	}));
 }
 
 /**
@@ -659,14 +697,14 @@ export const listReportNotes = query({
 
 // ── Internal functions (MCP endpoint — authenticated by API key) ───
 
-async function serializeSession(
-	ctx: QueryCtx | MutationCtx,
+function formatSerializedSession(
 	session: Doc<'sessions'>,
-	includeTasks = true
+	tagMap: Map<Id<'tags'>, Doc<'tags'>>,
+	taskMap?: Map<Id<'tasks'>, Doc<'tasks'>>
 ) {
-	const tags = (
-		await Promise.all(session.tagIds.map((id) => ctx.db.get(id)))
-	).filter((t): t is Doc<'tags'> => t !== null);
+	const tags = session.tagIds
+		.map((id) => tagMap.get(id))
+		.filter((t): t is Doc<'tags'> => t !== undefined);
 
 	const durationMs =
 		session.endTime !== undefined
@@ -691,11 +729,11 @@ async function serializeSession(
 		updatedAt: session.updatedAt
 	};
 
-	if (!includeTasks) return base;
+	if (taskMap === undefined) return base;
 
-	const tasks = (
-		await Promise.all(session.taskIds.map((id) => ctx.db.get(id)))
-	).filter((t): t is Doc<'tasks'> => t !== null);
+	const tasks = session.taskIds
+		.map((id) => taskMap.get(id))
+		.filter((t): t is Doc<'tasks'> => t !== undefined);
 
 	return {
 		...base,
@@ -705,6 +743,38 @@ async function serializeSession(
 			status: t.status
 		}))
 	};
+}
+
+async function serializeSessions(
+	ctx: QueryCtx | MutationCtx,
+	sessions: Doc<'sessions'>[],
+	includeTasks = true
+) {
+	if (sessions.length === 0) return [];
+
+	const [tagMap, taskMap] = await Promise.all([
+		fetchTagMap(
+			ctx,
+			sessions.flatMap((s) => s.tagIds)
+		),
+		includeTasks
+			? fetchTaskMap(
+					ctx,
+					sessions.flatMap((s) => s.taskIds)
+				)
+			: Promise.resolve(undefined)
+	]);
+
+	return sessions.map((s) => formatSerializedSession(s, tagMap, taskMap));
+}
+
+async function serializeSession(
+	ctx: QueryCtx | MutationCtx,
+	session: Doc<'sessions'>,
+	includeTasks = true
+) {
+	const [serialized] = await serializeSessions(ctx, [session], includeTasks);
+	return serialized;
 }
 
 function serializeReportNote(
@@ -754,11 +824,7 @@ export const listForUser = internalQuery({
 		});
 
 		const includeTasks = args.includeTasks ?? true;
-		return await Promise.all(
-			sessions
-				.slice(0, limit)
-				.map((s) => serializeSession(ctx, s, includeTasks))
-		);
+		return await serializeSessions(ctx, sessions.slice(0, limit), includeTasks);
 	}
 });
 
@@ -963,9 +1029,7 @@ export const getWorkReportForUser = internalQuery({
 			tagId
 		});
 
-		const serializedSessions = await Promise.all(
-			rawSessions.map((s) => serializeSession(ctx, s, true))
-		);
+		const serializedSessions = await serializeSessions(ctx, rawSessions, true);
 
 		type SerializedSession = (typeof serializedSessions)[number];
 		const dayMap = new Map<

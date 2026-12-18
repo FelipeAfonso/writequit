@@ -35,11 +35,6 @@
 		() => ({ initialData: data.preloaded?.session })
 	);
 
-	// All tasks for the task picker
-	const allTasks = useQuery(api.tasks.list, {}, () => ({
-		initialData: data.preloaded?.tasks
-	}));
-
 	let isRunning = $derived(session.data ? !session.data.endTime : false);
 	let duration = $derived.by(() => {
 		if (!session.data) return '';
@@ -380,6 +375,11 @@
 	let showTaskPicker = $state(false);
 	let taskSearch = $state('');
 	let taskSearchInput: HTMLInputElement | undefined = $state();
+
+	// Only subscribe to all tasks when the task picker is open
+	const allTasks = useQuery(api.tasks.list, () =>
+		showTaskPicker ? {} : 'skip'
+	);
 
 	/** Tasks available for linking (not already linked). */
 	let linkableTasks = $derived.by(() => {
@@ -837,7 +837,13 @@
 						</button>
 					</div>
 
-					{#if filteredLinkable.length > 0}
+					{#if allTasks.isLoading || allTasks.data === undefined}
+						<p
+							class="animate-pulse py-2 text-center font-mono text-xs text-fg-muted"
+						>
+							loading...
+						</p>
+					{:else if filteredLinkable.length > 0}
 						<div class="flex max-h-48 flex-col gap-1 overflow-y-auto">
 							{#each filteredLinkable as task (task._id)}
 								<button

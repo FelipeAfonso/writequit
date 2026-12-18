@@ -41,12 +41,14 @@ async function buildTagMap(
 	ctx: QueryCtx,
 	tasks: Doc<'tasks'>[]
 ): Promise<TagMap> {
-	const allTagIds: Id<'tags'>[] = tasks.flatMap((t) => t.tagIds);
-	const tagIdSet = new Set(allTagIds);
+	const uniqueTagIds = [...new Set(tasks.flatMap((t) => t.tagIds))];
+	const tags = await Promise.all(uniqueTagIds.map((id) => ctx.db.get(id)));
 	const tagMap: TagMap = new Map();
-	for (const tagId of tagIdSet) {
-		const tag = await ctx.db.get(tagId);
-		if (tag?.name) tagMap.set(tagId, { name: tag.name, type: tag.type });
+	for (let i = 0; i < uniqueTagIds.length; i++) {
+		const tag = tags[i];
+		if (tag?.name) {
+			tagMap.set(uniqueTagIds[i], { name: tag.name, type: tag.type });
+		}
 	}
 	return tagMap;
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { useAuthActions } from '$lib/auth';
 
@@ -208,14 +209,36 @@
 		'> ready_'
 	];
 
+	const BOOT_SEEN_KEY = 'wq:boot-seen';
+	const TYPING2_DURATION_MS = 1000;
+	const typing2TotalTicks = bootSequence
+		.slice(1)
+		.reduce((sum, line) => sum + line.length + 1, 0);
+
 	// Phase 1: 1s — type first line (19 ticks @ 53ms)
 	// Phase 2: 0.5s — hold with cursor blinking
-	// Phase 3: 1s — type remaining lines (290 ticks @ 3.4ms)
+	// Phase 3: 1s — type remaining lines via requestAnimationFrame
 	// Phase 4: 1.5s — hold final state, then fade to content
 
 	let phase = $state<'typing1' | 'pause' | 'typing2' | 'hold' | 'done'>(
 		'typing1'
 	);
+
+	function markBootSeen() {
+		try {
+			sessionStorage.setItem(BOOT_SEEN_KEY, '1');
+		} catch {
+			// Ignore storage errors
+		}
+	}
+
+	function hasSeenBoot(): boolean {
+		try {
+			return sessionStorage.getItem(BOOT_SEEN_KEY) === '1';
+		} catch {
+			return false;
+		}
+	}
 
 	function skipAnimation() {
 		if (phase === 'done') return;
@@ -225,6 +248,7 @@
 		currentChar = 0;
 		bootComplete = true;
 		phase = 'done';
+		markBootSeen();
 		// Transition immediately to final state
 		if (data.isLoggedIn) {
 			goto('/app');
@@ -232,6 +256,15 @@
 			showContent = true;
 		}
 	}
+
+	onMount(() => {
+		const prefersReducedMotion = window.matchMedia(
+			'(prefers-reduced-motion: reduce)'
+		).matches;
+		if (prefersReducedMotion || hasSeenBoot()) {
+			skipAnimation();
+		}
+	});
 
 	function advanceTick() {
 		if (currentLine < bootSequence.length) {
@@ -271,24 +304,67 @@
 			}, 500);
 			return () => clearTimeout(t);
 		} else if (phase === 'typing2') {
-			// Type remaining lines at 3.4ms per tick
-			timer = setInterval(() => {
-				if (currentLine < bootSequence.length) {
-					advanceTick();
-				} else {
-					clearInterval(timer);
+			// Type remaining lines over ~1s using requestAnimationFrame
+			let rafId = 0;
+			let startTime: number | null = null;
+			let ticksApplied = 0;
+			let lineIdx = 1;
+			let charIdx = 0;
+			const lines = [bootSequence[0], ''];
+
+			const step = (now: number) => {
+				if (startTime === null) startTime = now;
+				const elapsed = now - startTime;
+				const progress = Math.min(1, elapsed / TYPING2_DURATION_MS);
+				const targetTicks = Math.floor(progress * typing2TotalTicks);
+
+				if (targetTicks > ticksApplied) {
+					while (ticksApplied < targetTicks && lineIdx < bootSequence.length) {
+						const line = bootSequence[lineIdx];
+						if (charIdx < line.length) {
+							const remainingInLine = line.length - charIdx;
+							const take = Math.min(
+								remainingInLine,
+								targetTicks - ticksApplied
+							);
+							lines[lineIdx] =
+								(lines[lineIdx] ?? '') + line.slice(charIdx, charIdx + take);
+							charIdx += take;
+							ticksApplied += take;
+						} else {
+							lineIdx++;
+							charIdx = 0;
+							if (lineIdx < bootSequence.length) {
+								lines.push('');
+							}
+							ticksApplied++;
+						}
+					}
+					typedLines = [...lines];
+					currentLine = lineIdx;
+					currentChar = charIdx;
+				}
+
+				if (lineIdx >= bootSequence.length) {
 					bootComplete = true;
 					phase = 'hold';
+					return;
 				}
-			}, 3.4);
+
+				rafId = requestAnimationFrame(step);
+			};
+
+			rafId = requestAnimationFrame(step);
+			return () => cancelAnimationFrame(rafId);
 		} else if (phase === 'hold') {
 			// Hold final state for 1.5s, then redirect or show landing
 			const t = setTimeout(() => {
+				markBootSeen();
+				phase = 'done';
 				if (data.isLoggedIn) {
 					goto('/app');
 				} else {
 					showContent = true;
-					phase = 'done';
 				}
 			}, 1500);
 			return () => clearTimeout(t);
@@ -300,6 +376,7 @@
 	});
 
 	$effect(() => {
+		if (bootComplete) return;
 		const cursorBlink = setInterval(() => {
 			showCursor = !showCursor;
 		}, 530);
@@ -454,6 +531,7 @@
 		class="fixed inset-0 z-50 flex items-center justify-center p-8 transition-opacity duration-600 ease-in-out"
 		class:opacity-0={showContent}
 		class:pointer-events-none={showContent}
+		aria-hidden={showContent}
 		style="background: #0a0a0e;"
 	>
 		<pre
@@ -472,590 +550,568 @@
 	</div>
 
 	<!-- Main content -->
-	{#if showContent}
-		<div
-			class="pb-20 transition-opacity duration-800 ease-in-out"
-			class:opacity-0={!showContent}
-			class:opacity-100={showContent}
+	<div class="pb-20" inert={!showContent} aria-hidden={!showContent}>
+		<!-- Header bar -->
+		<header
+			class="animate-fade-in flex items-center justify-between border-b border-primary/10 px-8 py-4"
+			style="animation-delay: 0.1s;"
 		>
-			<!-- Header bar -->
-			<header
-				class="animate-fade-in flex items-center justify-between border-b border-primary/10 px-8 py-4"
-				style="animation-delay: 0.1s;"
+			<a href="/" class="flex items-center gap-2" aria-label="writequit home">
+				<span class="text-base font-bold -tracking-wide text-primary">:wq</span>
+			</a>
+			<nav aria-label="Primary navigation">
+				<div class="flex items-center gap-2 text-[0.55rem]">
+					{#if data.isLoggedIn}
+						<a
+							href="/app"
+							class="border border-primary/30 px-2.5 py-1 text-primary transition-all duration-150 hover:border-primary hover:bg-primary/10"
+						>
+							:login
+						</a>
+					{:else}
+						<button
+							onclick={() => signIn()}
+							class="cursor-pointer border border-primary/30 px-2.5 py-1 text-primary transition-all duration-150 hover:border-primary hover:bg-primary/10"
+						>
+							:login
+						</button>
+					{/if}
+				</div>
+			</nav>
+		</header>
+
+		<main>
+			<!-- Hero -->
+			<section
+				class="animate-fade-in relative mx-auto max-w-208 px-8 pt-20 pb-16"
+				style="animation-delay: 0.3s;"
 			>
-				<a href="/" class="flex items-center gap-2" aria-label="writequit home">
-					<span class="text-base font-bold -tracking-wide text-primary">
-						:wq
+				<div class="hero-glow"></div>
+				<div
+					class="mb-6 inline-flex items-center gap-2 text-[0.55rem] tracking-[0.2em] text-[#6e7a96] uppercase"
+				>
+					<span class="label-dot size-1.5 rounded-full bg-green"></span>
+					for developers who'd rather ship than organize
+				</div>
+				<div class="mb-4 flex items-baseline gap-2.5">
+					<span class="hero-name-wq font-bold text-primary">:writequit</span>
+				</div>
+				<h1 class="hero-title mb-6 leading-[1.1] font-bold">
+					<span class="block text-[#cdd6f4]">
+						manage work, <br />
+						not a workspace.
 					</span>
-				</a>
-				<nav aria-label="Primary navigation">
-					<div class="flex items-center gap-2 text-[0.55rem]">
-						{#if data.isLoggedIn}
-							<a
-								href="/app"
-								class="border border-primary/30 px-2.5 py-1 text-primary transition-all duration-150 hover:border-primary hover:bg-primary/10"
-							>
-								:login
-							</a>
-						{:else}
-							<button
-								onclick={() => signIn()}
-								class="cursor-pointer border border-primary/30 px-2.5 py-1 text-primary transition-all duration-150 hover:border-primary hover:bg-primary/10"
-							>
-								:login
-							</button>
-						{/if}
-					</div>
-				</nav>
-			</header>
-
-			<main>
-				<!-- Hero -->
-				<section
-					class="animate-fade-in relative mx-auto max-w-208 px-8 pt-20 pb-16"
-					style="animation-delay: 0.3s;"
-				>
-					<div class="hero-glow"></div>
-					<div
-						class="mb-6 inline-flex items-center gap-2 text-[0.55rem] tracking-[0.2em] text-[#6e7a96] uppercase"
-					>
-						<span class="label-dot size-1.5 rounded-full bg-green"></span>
-						for developers who'd rather ship than organize
-					</div>
-					<div class="mb-4 flex items-baseline gap-2.5">
-						<span class="hero-name-wq font-bold text-primary">:writequit</span>
-					</div>
-					<h1 class="hero-title mb-6 leading-[1.1] font-bold">
-						<span class="block text-[#cdd6f4]">
-							manage work, <br />
-							not a workspace.
+					<span class="block text-primary">tasks. time. invoices.</span>
+				</h1>
+				<p class="mb-8 max-w-152 text-[0.75rem] leading-[1.8] text-[#6e7a96]">
+					vim keybindings. markdown tasks. terminal aesthetics. a tool, not a
+					lifestyle.
+				</p>
+				<div class="flex items-center gap-6 max-sm:flex-col max-sm:items-start">
+					{#if data.isLoggedIn}
+						<a href="/app" class="btn-primary">
+							<span class="opacity-60">&gt;</span>
+							get started
+						</a>
+					{:else}
+						<button onclick={() => signIn()} class="btn-primary">
+							<span class="opacity-60">&gt;</span>
+							get started
+						</button>
+						<span class="text-[0.5rem] text-fg-muted">
+							free during beta &middot; no credit card
 						</span>
-						<span class="block text-primary">tasks. time. invoices.</span>
-					</h1>
-					<p class="mb-8 max-w-152 text-[0.75rem] leading-[1.8] text-[#6e7a96]">
-						vim keybindings. markdown tasks. terminal aesthetics. a tool, not a
-						lifestyle.
-					</p>
-					<div
-						class="flex items-center gap-6 max-sm:flex-col max-sm:items-start"
-					>
-						{#if data.isLoggedIn}
-							<a href="/app" class="btn-primary">
-								<span class="opacity-60">&gt;</span>
-								get started
-							</a>
-						{:else}
-							<button onclick={() => signIn()} class="btn-primary">
-								<span class="opacity-60">&gt;</span>
-								get started
-							</button>
-							<span class="text-[0.5rem] text-fg-muted">
-								free during beta &middot; no credit card
-							</span>
-						{/if}
+					{/if}
+				</div>
+			</section>
+
+			<!-- Hero proof shot — eager, above the fold after boot -->
+			<section
+				class="animate-fade-in mx-auto max-w-4xl px-8 pb-4 max-sm:px-5"
+				style="animation-delay: 0.4s;"
+			>
+				{@render shot(
+					'/screenshots/01-tasks-board.webp',
+					'writequit main task board: markdown task editor, status filters, colored tag chips, task cards, and a running-timer status bar',
+					':wq — tasks',
+					true
+				)}
+			</section>
+
+			<!-- Feature grid -->
+			<section
+				class="animate-fade-in mx-auto max-w-5xl px-8 py-12 max-sm:px-5"
+				style="animation-delay: 0.5s;"
+				aria-label="Features"
+			>
+				<h2
+					class="mb-6 text-[0.6rem] tracking-[0.15em] text-[#6e7a96] uppercase"
+				>
+					everything you need, nothing you don't
+				</h2>
+				<div
+					class="grid grid-cols-[repeat(auto-fit,minmax(16rem,1fr))] gap-px border border-primary/8 bg-primary/8"
+				>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">
+							[&gt;]
+						</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Vim-native workflow
+						</h3>
+						<p class="feature-desc">
+							<code>j/k</code>
+							to navigate.
+							<code>:</code>
+							for commands.
+							<code>:wq</code>
+							when you're done. nothing new to learn.
+						</p>
 					</div>
-				</section>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">[~]</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Time tracking
+						</h3>
+						<p class="feature-desc">
+							<code>:track</code>
+							to start.
+							<code>:stop</code>
+							to stop. hours logged, clients billed.
+						</p>
+					</div>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">[$]</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Invoices &amp; reports
+						</h3>
+						<p class="feature-desc">
+							select sessions, set a rate, <code>:invoice</code>
+							&mdash; PDF in your downloads. plus breakdowns by project, tag, or client.
+						</p>
+					</div>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">[+]</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Tag everything
+						</h3>
+						<p class="feature-desc">
+							inline tags in task text: <code>+frontend</code>
+							<code>+urgent</code>
+							<code>+client-name</code>
+							. filter instantly. no dropdowns.
+						</p>
+					</div>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">[*]</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Markdown tasks
+						</h3>
+						<p class="feature-desc">
+							full markdown with syntax highlighting. no rich text editors. just
+							text that renders.
+						</p>
+					</div>
+					<div class="feature-card">
+						<div class="mb-3 text-[0.8rem] font-semibold text-primary">
+							[&amp;]
+						</div>
+						<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
+							Shared client boards
+						</h3>
+						<p class="feature-desc">
+							share a board by url. password it. clients see task status and a
+							<code>live chat</code>
+							&mdash; no account, no seat. comment per task.
+						</p>
+					</div>
+				</div>
+			</section>
 
-				<!-- Hero proof shot — eager, above the fold after boot -->
-				<section
-					class="animate-fade-in mx-auto max-w-4xl px-8 pb-4 max-sm:px-5"
-					style="animation-delay: 0.4s;"
+			<!-- Product tour — real screenshots -->
+			<section
+				class="animate-fade-in mx-auto max-w-5xl px-8 py-12 max-sm:px-5"
+				style="animation-delay: 0.7s;"
+				aria-label="Product tour"
+			>
+				<h2
+					class="mb-8 text-[0.6rem] tracking-[0.15em] text-[#6e7a96] uppercase"
 				>
-					{@render shot(
-						'/screenshots/01-tasks-board.webp',
-						'writequit main task board: markdown task editor, status filters, colored tag chips, task cards, and a running-timer status bar',
-						':wq — tasks',
-						true
-					)}
-				</section>
+					see it in action
+				</h2>
 
-				<!-- Feature grid -->
-				<section
-					class="animate-fade-in mx-auto max-w-5xl px-8 py-12 max-sm:px-5"
-					style="animation-delay: 0.5s;"
-					aria-label="Features"
-				>
-					<h2
-						class="mb-6 text-[0.6rem] tracking-[0.15em] text-[#6e7a96] uppercase"
-					>
-						everything you need, nothing you don't
-					</h2>
-					<div
-						class="grid grid-cols-[repeat(auto-fit,minmax(16rem,1fr))] gap-px border border-primary/8 bg-primary/8"
-					>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[&gt;]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Vim-native workflow
+				<div class="flex flex-col gap-16">
+					<!-- Row 1 — live task parsing -->
+					<div class="shot-row">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								type a task, it parses itself.
 							</h3>
 							<p class="feature-desc">
-								<code>j/k</code>
-								to navigate.
-								<code>:</code>
-								for commands.
-								<code>:wq</code>
-								when you're done. nothing new to learn.
+								<code>+tags</code>
+								,
+								<code>due:friday</code>
+								, clients &mdash; highlighted live as you type. no forms, no dropdowns.
+								just a line of text.
 							</p>
 						</div>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[~]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Time tracking
+						{@render shot(
+							'/screenshots/02-task-editor-typing.webp',
+							'writequit task editor parsing +tags and due:friday inline as the user types',
+							':wq — tasks'
+						)}
+					</div>
+
+					<!-- Row 2 — time tracking -->
+					<div class="shot-row shot-row--reverse">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								time tracks itself.
 							</h3>
 							<p class="feature-desc">
 								<code>:track</code>
-								to start.
+								to start,
 								<code>:stop</code>
-								to stop. hours logged, clients billed.
+								to stop. every session links back to its task and project. the running
+								timer lives in your status bar.
 							</p>
 						</div>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[$]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Invoices &amp; reports
+						{@render shot(
+							'/screenshots/08-sessions.webp',
+							'writequit time-tracking sessions list with an active running timer and sessions grouped by day',
+							':wq — sessions'
+						)}
+					</div>
+
+					<!-- New feature — shared client boards (your view + client view) -->
+					<h3
+						class="mt-2 text-[0.6rem] tracking-[0.15em] text-primary uppercase"
+					>
+						new &middot; shared client boards
+					</h3>
+
+					<!-- Row 3 — board detail (freelancer view) -->
+					<div class="shot-row">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								share a board with your client.
 							</h3>
 							<p class="feature-desc">
-								select sessions, set a rate, <code>:invoice</code>
-								&mdash; PDF in your downloads. plus breakdowns by project, tag, or
-								client.
-							</p>
-						</div>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[+]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Tag everything
-							</h3>
-							<p class="feature-desc">
-								inline tags in task text: <code>+frontend</code>
-								<code>+urgent</code>
-								<code>+client-name</code>
-								. filter instantly. no dropdowns.
-							</p>
-						</div>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[*]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Markdown tasks
-							</h3>
-							<p class="feature-desc">
-								full markdown with syntax highlighting. no rich text editors.
-								just text that renders.
-							</p>
-						</div>
-						<div class="feature-card">
-							<div class="mb-3 text-[0.8rem] font-semibold text-primary">
-								[&amp;]
-							</div>
-							<h3 class="mb-2 text-[0.7rem] font-semibold text-[#cdd6f4]">
-								Shared client boards
-							</h3>
-							<p class="feature-desc">
-								share a board by url. password it. clients see task status and a
+								one password-protected url. they see the tasks you choose
+								&mdash; and a
 								<code>live chat</code>
-								&mdash; no account, no seat. comment per task.
+								panel, right next to the work.
 							</p>
 						</div>
+						{@render shot(
+							'/screenshots/14-board-detail.webp',
+							'writequit shared client board settings: share URL, password, filtered tasks, and a live chat panel with a client',
+							':wq — boards'
+						)}
 					</div>
-				</section>
 
-				<!-- Product tour — real screenshots -->
-				<section
-					class="animate-fade-in mx-auto max-w-5xl px-8 py-12 max-sm:px-5"
-					style="animation-delay: 0.7s;"
-					aria-label="Product tour"
-				>
-					<h2
-						class="mb-8 text-[0.6rem] tracking-[0.15em] text-[#6e7a96] uppercase"
-					>
-						see it in action
-					</h2>
-
-					<div class="flex flex-col gap-16">
-						<!-- Row 1 — live task parsing -->
-						<div class="shot-row">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									type a task, it parses itself.
-								</h3>
-								<p class="feature-desc">
-									<code>+tags</code>
-									,
-									<code>due:friday</code>
-									, clients &mdash; highlighted live as you type. no forms, no dropdowns.
-									just a line of text.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/02-task-editor-typing.webp',
-								'writequit task editor parsing +tags and due:friday inline as the user types',
-								':wq — tasks'
-							)}
+					<!-- Row 4 — public board (client view) -->
+					<div class="shot-row shot-row--reverse">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								what your client sees.
+							</h3>
+							<p class="feature-desc">
+								no account, no app to install. just the board, the status of
+								every task, and a chat thread with you. comment per task, reply
+								in seconds.
+							</p>
 						</div>
-
-						<!-- Row 2 — time tracking -->
-						<div class="shot-row shot-row--reverse">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									time tracks itself.
-								</h3>
-								<p class="feature-desc">
-									<code>:track</code>
-									to start,
-									<code>:stop</code>
-									to stop. every session links back to its task and project. the running
-									timer lives in your status bar.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/08-sessions.webp',
-								'writequit time-tracking sessions list with an active running timer and sessions grouped by day',
-								':wq — sessions'
-							)}
-						</div>
-
-						<!-- New feature — shared client boards (your view + client view) -->
-						<h3
-							class="mt-2 text-[0.6rem] tracking-[0.15em] text-primary uppercase"
-						>
-							new &middot; shared client boards
-						</h3>
-
-						<!-- Row 3 — board detail (freelancer view) -->
-						<div class="shot-row">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									share a board with your client.
-								</h3>
-								<p class="feature-desc">
-									one password-protected url. they see the tasks you choose
-									&mdash; and a
-									<code>live chat</code>
-									panel, right next to the work.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/14-board-detail.webp',
-								'writequit shared client board settings: share URL, password, filtered tasks, and a live chat panel with a client',
-								':wq — boards'
-							)}
-						</div>
-
-						<!-- Row 4 — public board (client view) -->
-						<div class="shot-row shot-row--reverse">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									what your client sees.
-								</h3>
-								<p class="feature-desc">
-									no account, no app to install. just the board, the status of
-									every task, and a chat thread with you. comment per task,
-									reply in seconds.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/20-public-board-unlocked.webp',
-								"the client's view of a writequit shared board — task status with a live chat thread, no account required",
-								'board — acme corp'
-							)}
-						</div>
-
-						<!-- Row 5 — invoices -->
-						<div class="shot-row">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									invoices from tracked hours.
-								</h3>
-								<p class="feature-desc">
-									pick a date range, pull the sessions, set a rate.
-									<code>:invoice</code>
-									&rarr; a PDF in your downloads. dark or light, plus a one-click
-									follow-up.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/11-reports-invoices.webp',
-								'writequit reports view listing two draft invoices with dark, light, download, and follow-up actions',
-								':wq — reports'
-							)}
-						</div>
-
-						<!-- Row 6 — command palette -->
-						<div class="shot-row shot-row--reverse">
-							<div class="shot-copy">
-								<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
-									everything is a command.
-								</h3>
-								<p class="feature-desc">
-									<code>:</code>
-									opens the palette.
-									<code>tasks</code>
-									,
-									<code>search</code>
-									,
-									<code>wq</code>
-									,
-									<code>q!</code>
-									&mdash; the same muscle memory you already have.
-								</p>
-							</div>
-							{@render shot(
-								'/screenshots/03-command-palette.webp',
-								'writequit vim-style command palette listing :tasks, :tags, :search, :wq, :q and other commands',
-								':wq — :'
-							)}
-						</div>
+						{@render shot(
+							'/screenshots/20-public-board-unlocked.webp',
+							"the client's view of a writequit shared board — task status with a live chat thread, no account required",
+							'board — acme corp'
+						)}
 					</div>
-				</section>
 
-				<!-- What is writequit — AEO definition block -->
-				<section
-					class="animate-fade-in mx-auto max-w-3xl px-8 py-12 max-sm:px-5"
-					style="animation-delay: 0.85s;"
-				>
-					<article>
-						<h2
-							class="mb-4 text-[0.75rem] font-semibold tracking-wide text-[#cdd6f4]"
-						>
-							What is writequit?
-						</h2>
-						<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
-							<strong class="text-[#8c93a8]">writequit</strong>
-							is a task manager, time tracker, and invoice generator built for freelance
-							developers. It combines vim-style keybindings with a terminal-inspired
-							interface so you can manage projects, log hours, and bill clients without
-							context-switching away from how you already work.
-						</p>
-						<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
-							Tasks use markdown. Navigation uses
-							<code class="faq-code">j/k</code>
-							. Commands start with
-							<code class="faq-code">:</code>
-							, the same muscle memory you use in your editor. Time tracking, tagging,
-							and invoicing are all built in, not bolted on.
-						</p>
-
-						<h3
-							class="mt-6 mb-3 text-[0.65rem] font-semibold tracking-wide text-[#cdd6f4]"
-						>
-							Who is writequit for?
-						</h3>
-						<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
-							writequit is for freelance developers, independent contractors,
-							and solo consultants who bill clients by the hour. If you spend
-							your day in a terminal or code editor and want task management
-							that matches that workflow, writequit replaces the scattered
-							combination of Todoist, Toggl, and spreadsheet invoices with one
-							tool.
-						</p>
-
-						<h3
-							class="mt-6 mb-3 text-[0.65rem] font-semibold tracking-wide text-[#cdd6f4]"
-						>
-							How does writequit work?
-						</h3>
-						<p class="text-[0.6rem] leading-[1.9] text-[#6e7a96]">
-							You create tasks with inline tags (like
-							<code class="faq-code">+frontend</code>
-							or
-							<code class="faq-code">@acme</code>
-							), track time with the
-							<code class="faq-code">:track</code>
-							and
-							<code class="faq-code">:stop</code>
-							commands, and generate PDF invoices from your logged hours with
-							<code class="faq-code">:invoice</code>
-							. Everything is navigable with
-							<code class="faq-code">j/k</code>
-							keys, filterable by tag or project, and exportable as a PDF report.
-						</p>
-					</article>
-				</section>
-
-				<!-- FAQ — AEO-optimized -->
-				<section
-					class="animate-fade-in mx-auto max-w-3xl px-8 py-12 max-sm:px-5"
-					style="animation-delay: 0.9s;"
-				>
-					<h2
-						class="mb-6 text-[0.75rem] font-semibold tracking-wide text-[#cdd6f4]"
-					>
-						Frequently asked questions
-					</h2>
-					<div class="flex flex-col gap-5">
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								How does time tracking work?
+					<!-- Row 5 — invoices -->
+					<div class="shot-row">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								invoices from tracked hours.
 							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Type <code class="faq-code">:track</code>
-								to start a session and
-								<code class="faq-code">:stop</code>
-								to end it. Sessions link to tasks and projects automatically. When
-								you need to bill, select the sessions and generate a PDF invoice from
-								your tracked hours.
+							<p class="feature-desc">
+								pick a date range, pull the sessions, set a rate.
+								<code>:invoice</code>
+								&rarr; a PDF in your downloads. dark or light, plus a one-click follow-up.
 							</p>
 						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								Do I need to know vim?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								No. writequit borrows familiar vim patterns like
-								<code class="faq-code">j/k</code>
-								navigation and colon commands, but everything works with a mouse too.
-								The keybindings are a power-user shortcut, not a requirement.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								Is writequit free?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								writequit is free during the beta. No credit card required.
-								Future pricing has not been announced yet.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								How does invoicing work?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Select time sessions, set your rate, and run
-								<code class="faq-code">:invoice</code>
-								. A PDF downloads directly to your machine. No third-party payment
-								processors or integrations needed.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								What makes writequit different from other task managers?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Most project tools are built for managers, not makers. writequit
-								is built for developers who want to track tasks, log time, and
-								send invoices from one keyboard-driven interface. No Kanban
-								swimlanes, no Gantt charts, no sprint ceremonies &mdash; the
-								only board is the one you share with a client.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								How is writequit different from Jira or Asana?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Jira and Asana are team project management tools built for
-								managers. writequit is built for individual freelance developers
-								who need a single interface for tasks, time tracking, and
-								invoicing. There are no sprints, Gantt charts, or manager
-								dashboards. The one board you'll find is a shared
-								<em>client</em>
-								board &mdash; a read-only, password-protected view you send to a client,
-								with live chat. You type commands, track time, and bill from one keyboard-driven
-								UI.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								Can I use writequit on mobile?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								writequit works in any modern browser, including mobile. The
-								interface is responsive, but the keyboard-driven workflow is
-								designed for desktop use. You can view tasks and track time on
-								your phone, but vim keybindings work best with a physical
-								keyboard.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								How do I tag tasks in writequit?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Tags are inline, typed directly into your task text. Use
-								<code class="faq-code">+tagname</code>
-								to add a tag (like
-								<code class="faq-code">+frontend</code>
-								or
-								<code class="faq-code">+urgent</code>
-								) and
-								<code class="faq-code">@clientname</code>
-								to assign a client. There are no dropdowns or separate tag screens.
-								Tags are parsed automatically and can be used to filter your task
-								list.
-							</p>
-						</div>
-						<div>
-							<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
-								Can I share my work with clients?
-							</h3>
-							<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
-								Yes. Create a shared board, pick which tasks the client sees,
-								set a password, and send one URL. Clients view status, comment
-								on tasks, and chat with you live &mdash; no account, no seat. A
-								client portal that lives next to your work.
-							</p>
-						</div>
+						{@render shot(
+							'/screenshots/11-reports-invoices.webp',
+							'writequit reports view listing two draft invoices with dark, light, download, and follow-up actions',
+							':wq — reports'
+						)}
 					</div>
-				</section>
 
-				<!-- CTA -->
-				<section
-					class="animate-fade-in px-8 py-16 max-sm:px-5"
-					style="animation-delay: 0.95s;"
-				>
-					<div class="mx-auto max-w-3xl text-center">
-						<p class="mb-6 text-[0.8rem] text-[#6e7a96]">
-							<span class="text-primary">&gt;</span>
-							spend less time managing. more time building.
-						</p>
-						{#if data.isLoggedIn}
-							<a href="/app" class="btn-primary btn-primary-large">
-								<span class="opacity-60">&gt;</span>
-								start shipping
-							</a>
-						{:else}
-							<button
-								onclick={() => signIn()}
-								class="btn-primary btn-primary-large"
-							>
-								<span class="opacity-60">&gt;</span>
-								start shipping
-							</button>
-							<!-- else content here -->
-						{/if}
-					</div>
-				</section>
-			</main>
-
-			<!-- Footer -->
-			<footer
-				class="border-t border-primary/6 px-8 py-6 text-[0.5rem] text-surface-3"
-			>
-				<div class="mx-auto flex max-w-3xl flex-col items-center gap-3">
-					<div class="flex items-center gap-3">
-						<span class="font-semibold text-fg-muted">:wq</span>
-						<span class="text-primary/15">&middot;</span>
-						<span>write. quit. ship.</span>
-						<span class="text-primary/15">&middot;</span>
-						<span>a tool, not a lifestyle</span>
-					</div>
-					<div class="flex items-center gap-3 text-[#4a5068]">
-						<span>&copy; {new Date().getFullYear()} writequit</span>
+					<!-- Row 6 — command palette -->
+					<div class="shot-row shot-row--reverse">
+						<div class="shot-copy">
+							<h3 class="mb-3 text-[0.7rem] font-semibold text-[#cdd6f4]">
+								everything is a command.
+							</h3>
+							<p class="feature-desc">
+								<code>:</code>
+								opens the palette.
+								<code>tasks</code>
+								,
+								<code>search</code>
+								,
+								<code>wq</code>
+								,
+								<code>q!</code>
+								&mdash; the same muscle memory you already have.
+							</p>
+						</div>
+						{@render shot(
+							'/screenshots/03-command-palette.webp',
+							'writequit vim-style command palette listing :tasks, :tags, :search, :wq, :q and other commands',
+							':wq — :'
+						)}
 					</div>
 				</div>
-			</footer>
-		</div>
-	{/if}
+			</section>
+
+			<!-- What is writequit — AEO definition block -->
+			<section
+				class="animate-fade-in mx-auto max-w-3xl px-8 py-12 max-sm:px-5"
+				style="animation-delay: 0.85s;"
+			>
+				<article>
+					<h2
+						class="mb-4 text-[0.75rem] font-semibold tracking-wide text-[#cdd6f4]"
+					>
+						What is writequit?
+					</h2>
+					<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
+						<strong class="text-[#8c93a8]">writequit</strong>
+						is a task manager, time tracker, and invoice generator built for freelance
+						developers. It combines vim-style keybindings with a terminal-inspired
+						interface so you can manage projects, log hours, and bill clients without
+						context-switching away from how you already work.
+					</p>
+					<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
+						Tasks use markdown. Navigation uses
+						<code class="faq-code">j/k</code>
+						. Commands start with
+						<code class="faq-code">:</code>
+						, the same muscle memory you use in your editor. Time tracking, tagging,
+						and invoicing are all built in, not bolted on.
+					</p>
+
+					<h3
+						class="mt-6 mb-3 text-[0.65rem] font-semibold tracking-wide text-[#cdd6f4]"
+					>
+						Who is writequit for?
+					</h3>
+					<p class="mb-3 text-[0.6rem] leading-[1.9] text-[#6e7a96]">
+						writequit is for freelance developers, independent contractors, and
+						solo consultants who bill clients by the hour. If you spend your day
+						in a terminal or code editor and want task management that matches
+						that workflow, writequit replaces the scattered combination of
+						Todoist, Toggl, and spreadsheet invoices with one tool.
+					</p>
+
+					<h3
+						class="mt-6 mb-3 text-[0.65rem] font-semibold tracking-wide text-[#cdd6f4]"
+					>
+						How does writequit work?
+					</h3>
+					<p class="text-[0.6rem] leading-[1.9] text-[#6e7a96]">
+						You create tasks with inline tags (like
+						<code class="faq-code">+frontend</code>
+						or
+						<code class="faq-code">@acme</code>
+						), track time with the
+						<code class="faq-code">:track</code>
+						and
+						<code class="faq-code">:stop</code>
+						commands, and generate PDF invoices from your logged hours with
+						<code class="faq-code">:invoice</code>
+						. Everything is navigable with
+						<code class="faq-code">j/k</code>
+						keys, filterable by tag or project, and exportable as a PDF report.
+					</p>
+				</article>
+			</section>
+
+			<!-- FAQ — AEO-optimized -->
+			<section
+				class="animate-fade-in mx-auto max-w-3xl px-8 py-12 max-sm:px-5"
+				style="animation-delay: 0.9s;"
+			>
+				<h2
+					class="mb-6 text-[0.75rem] font-semibold tracking-wide text-[#cdd6f4]"
+				>
+					Frequently asked questions
+				</h2>
+				<div class="flex flex-col gap-5">
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							How does time tracking work?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Type <code class="faq-code">:track</code>
+							to start a session and
+							<code class="faq-code">:stop</code>
+							to end it. Sessions link to tasks and projects automatically. When you
+							need to bill, select the sessions and generate a PDF invoice from your
+							tracked hours.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							Do I need to know vim?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							No. writequit borrows familiar vim patterns like
+							<code class="faq-code">j/k</code>
+							navigation and colon commands, but everything works with a mouse too.
+							The keybindings are a power-user shortcut, not a requirement.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							Is writequit free?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							writequit is free during the beta. No credit card required. Future
+							pricing has not been announced yet.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							How does invoicing work?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Select time sessions, set your rate, and run
+							<code class="faq-code">:invoice</code>
+							. A PDF downloads directly to your machine. No third-party payment processors
+							or integrations needed.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							What makes writequit different from other task managers?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Most project tools are built for managers, not makers. writequit
+							is built for developers who want to track tasks, log time, and
+							send invoices from one keyboard-driven interface. No Kanban
+							swimlanes, no Gantt charts, no sprint ceremonies &mdash; the only
+							board is the one you share with a client.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							How is writequit different from Jira or Asana?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Jira and Asana are team project management tools built for
+							managers. writequit is built for individual freelance developers
+							who need a single interface for tasks, time tracking, and
+							invoicing. There are no sprints, Gantt charts, or manager
+							dashboards. The one board you'll find is a shared
+							<em>client</em>
+							board &mdash; a read-only, password-protected view you send to a client,
+							with live chat. You type commands, track time, and bill from one keyboard-driven
+							UI.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							Can I use writequit on mobile?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							writequit works in any modern browser, including mobile. The
+							interface is responsive, but the keyboard-driven workflow is
+							designed for desktop use. You can view tasks and track time on
+							your phone, but vim keybindings work best with a physical
+							keyboard.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							How do I tag tasks in writequit?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Tags are inline, typed directly into your task text. Use
+							<code class="faq-code">+tagname</code>
+							to add a tag (like
+							<code class="faq-code">+frontend</code>
+							or
+							<code class="faq-code">+urgent</code>
+							) and
+							<code class="faq-code">@clientname</code>
+							to assign a client. There are no dropdowns or separate tag screens.
+							Tags are parsed automatically and can be used to filter your task list.
+						</p>
+					</div>
+					<div>
+						<h3 class="mb-2 text-[0.65rem] font-semibold text-primary">
+							Can I share my work with clients?
+						</h3>
+						<p class="text-[0.55rem] leading-[1.9] text-[#6e7a96]">
+							Yes. Create a shared board, pick which tasks the client sees, set
+							a password, and send one URL. Clients view status, comment on
+							tasks, and chat with you live &mdash; no account, no seat. A
+							client portal that lives next to your work.
+						</p>
+					</div>
+				</div>
+			</section>
+
+			<!-- CTA -->
+			<section
+				class="animate-fade-in px-8 py-16 max-sm:px-5"
+				style="animation-delay: 0.95s;"
+			>
+				<div class="mx-auto max-w-3xl text-center">
+					<p class="mb-6 text-[0.8rem] text-[#6e7a96]">
+						<span class="text-primary">&gt;</span>
+						spend less time managing. more time building.
+					</p>
+					{#if data.isLoggedIn}
+						<a href="/app" class="btn-primary btn-primary-large">
+							<span class="opacity-60">&gt;</span>
+							start shipping
+						</a>
+					{:else}
+						<button
+							onclick={() => signIn()}
+							class="btn-primary btn-primary-large"
+						>
+							<span class="opacity-60">&gt;</span>
+							start shipping
+						</button>
+						<!-- else content here -->
+					{/if}
+				</div>
+			</section>
+		</main>
+
+		<!-- Footer -->
+		<footer
+			class="border-t border-primary/6 px-8 py-6 text-[0.5rem] text-surface-3"
+		>
+			<div class="mx-auto flex max-w-3xl flex-col items-center gap-3">
+				<div class="flex items-center gap-3">
+					<span class="font-semibold text-fg-muted">:wq</span>
+					<span class="text-primary/15">&middot;</span>
+					<span>write. quit. ship.</span>
+					<span class="text-primary/15">&middot;</span>
+					<span>a tool, not a lifestyle</span>
+				</div>
+				<div class="flex items-center gap-3 text-[#4a5068]">
+					<span>&copy; {new Date().getFullYear()} writequit</span>
+				</div>
+			</div>
+		</footer>
+	</div>
 </div>
 
 <style>

@@ -75,24 +75,68 @@ async function validateBoardAccess(
 	return board;
 }
 
+/** Batch-fetch unique tag documents into a lookup map. */
+async function fetchTagMap(
+	ctx: QueryCtx | MutationCtx,
+	tagIds: Iterable<Id<'tags'>>
+): Promise<Map<Id<'tags'>, Doc<'tags'>>> {
+	const uniqueIds = [...new Set(tagIds)];
+	const docs = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+	const map = new Map<Id<'tags'>, Doc<'tags'>>();
+	for (let i = 0; i < uniqueIds.length; i++) {
+		const doc = docs[i];
+		if (doc !== null) map.set(uniqueIds[i], doc);
+	}
+	return map;
+}
+
+/** Batch-fetch unique board documents into a lookup map. */
+async function fetchBoardMap(
+	ctx: QueryCtx | MutationCtx,
+	boardIds: Iterable<Id<'boards'>>
+): Promise<Map<Id<'boards'>, Doc<'boards'>>> {
+	const uniqueIds = [...new Set(boardIds)];
+	const docs = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+	const map = new Map<Id<'boards'>, Doc<'boards'>>();
+	for (let i = 0; i < uniqueIds.length; i++) {
+		const doc = docs[i];
+		if (doc !== null) map.set(uniqueIds[i], doc);
+	}
+	return map;
+}
+
 /**
  * Fetch filtered tasks for a board, resolving tags.
  * Returns tasks matching the board's status + tag filters,
  * sorted by priority (highest first, unprioritized at bottom),
  * with per-board comment counts.
  */
-async function fetchBoardTasks(ctx: QueryCtx, board: Doc<'boards'>) {
+async function fetchBoardTasks(
+	ctx: QueryCtx,
+	board: Doc<'boards'>,
+	preloadedTagMap?: Map<Id<'tags'>, Doc<'tags'>>
+) {
 	const { statusFilters, tagIds: filterTagIds } = board.filter;
 
-	// Fetch all user tasks, then filter by selected statuses
-	let tasks = await ctx.db
-		.query('tasks')
-		.withIndex('by_userId', (q) => q.eq('userId', board.userId))
-		.collect();
+	let tasks: Doc<'tasks'>[];
+	if (statusFilters && statusFilters.length === 1) {
+		tasks = await ctx.db
+			.query('tasks')
+			.withIndex('by_status_userId', (q) =>
+				q.eq('status', statusFilters[0]).eq('userId', board.userId)
+			)
+			.collect();
+	} else {
+		// Fetch all user tasks, then filter by selected statuses
+		tasks = await ctx.db
+			.query('tasks')
+			.withIndex('by_userId', (q) => q.eq('userId', board.userId))
+			.collect();
 
-	// Apply status filter (OR logic — task must match ANY selected status)
-	if (statusFilters && statusFilters.length > 0) {
-		tasks = tasks.filter((task) => statusFilters.includes(task.status));
+		// Apply status filter (OR logic — task must match ANY selected status)
+		if (statusFilters && statusFilters.length > 0) {
+			tasks = tasks.filter((task) => statusFilters.includes(task.status));
+		}
 	}
 
 	// Apply tag filter (AND logic — task must have ALL filter tags)
@@ -102,27 +146,37 @@ async function fetchBoardTasks(ctx: QueryCtx, board: Doc<'boards'>) {
 		);
 	}
 
-	// Resolve tags and count per-board comments for each task
-	const tasksWithTags = await Promise.all(
-		tasks.map(async (task) => {
-			const tags = await Promise.all(task.tagIds.map((id) => ctx.db.get(id)));
-			const resolvedTags = tags.filter((t) => t !== null);
+	if (tasks.length === 0) return [];
 
-			// Count comments for this task on this specific board
-			const comments = await ctx.db
-				.query('boardComments')
-				.withIndex('by_boardId_taskId', (q) =>
-					q.eq('boardId', board._id).eq('taskId', task._id)
+	// Count per-board comments in one query and deduplicate tag reads
+	const [boardComments, tagMap] = await Promise.all([
+		ctx.db
+			.query('boardComments')
+			.withIndex('by_boardId', (q) => q.eq('boardId', board._id))
+			.collect(),
+		preloadedTagMap
+			? Promise.resolve(preloadedTagMap)
+			: fetchTagMap(
+					ctx,
+					tasks.flatMap((t) => t.tagIds)
 				)
-				.collect();
+	]);
 
-			return {
-				...task,
-				tags: resolvedTags,
-				commentCount: comments.length
-			};
-		})
-	);
+	const commentCountByTask = new Map<string, number>();
+	for (const comment of boardComments) {
+		commentCountByTask.set(
+			comment.taskId,
+			(commentCountByTask.get(comment.taskId) ?? 0) + 1
+		);
+	}
+
+	const tasksWithTags = tasks.map((task) => ({
+		...task,
+		tags: task.tagIds
+			.map((id) => tagMap.get(id))
+			.filter((t): t is Doc<'tags'> => t !== undefined),
+		commentCount: commentCountByTask.get(task._id) ?? 0
+	}));
 
 	// Sort by priority: tasks with priority tags first (ascending by tag name),
 	// then unprioritized tasks at the bottom. Tiebreaker: newest first.
@@ -210,18 +264,18 @@ export const list = query({
 			.withIndex('by_userId', (q) => q.eq('userId', user._id))
 			.collect();
 
-		// Resolve filter tags for display
-		return await Promise.all(
-			boards.map(async (board) => {
-				const filterTags = board.filter.tagIds
-					? await Promise.all(board.filter.tagIds.map((id) => ctx.db.get(id)))
-					: [];
-				return {
-					...board,
-					filterTags: filterTags.filter((t) => t !== null)
-				};
-			})
+		// Resolve filter tags once across all boards
+		const tagMap = await fetchTagMap(
+			ctx,
+			boards.flatMap((b) => b.filter.tagIds ?? [])
 		);
+
+		return boards.map((board) => ({
+			...board,
+			filterTags: (board.filter.tagIds ?? [])
+				.map((id) => tagMap.get(id))
+				.filter((t): t is Doc<'tags'> => t !== undefined)
+		}));
 	}
 });
 
@@ -321,19 +375,19 @@ export const getCommentsByTask = query({
 			.withIndex('by_taskId', (q) => q.eq('taskId', args.taskId))
 			.collect();
 
-		// Resolve board name for each comment
-		const commentsWithBoard = await Promise.all(
-			comments.map(async (comment) => {
-				const board = await ctx.db.get(comment.boardId);
-				return {
-					_id: comment._id,
-					boardName: board?.name ?? 'unknown board',
-					authorName: comment.authorName,
-					content: comment.content,
-					createdAt: comment.createdAt
-				};
-			})
+		// Resolve board names once per unique boardId
+		const boardMap = await fetchBoardMap(
+			ctx,
+			comments.map((c) => c.boardId)
 		);
+
+		const commentsWithBoard = comments.map((comment) => ({
+			_id: comment._id,
+			boardName: boardMap.get(comment.boardId)?.name ?? 'unknown board',
+			authorName: comment.authorName,
+			content: comment.content,
+			createdAt: comment.createdAt
+		}));
 
 		// Sort chronologically (oldest first)
 		return commentsWithBoard.sort((a, b) => a.createdAt - b.createdAt);
@@ -483,14 +537,24 @@ async function removeBoardCore(
 	if (board === null || board.userId !== userId)
 		throw new Error('Board not found');
 
-	// Delete all comments for this board and decrement task counters
-	const comments = await ctx.db
-		.query('boardComments')
-		.withIndex('by_boardId', (q) => q.eq('boardId', id))
-		.collect();
+	// Fetch all dependent records for this board in parallel
+	const [comments, messages, notifications] = await Promise.all([
+		ctx.db
+			.query('boardComments')
+			.withIndex('by_boardId', (q) => q.eq('boardId', id))
+			.collect(),
+		ctx.db
+			.query('boardMessages')
+			.withIndex('by_boardId', (q) => q.eq('boardId', id))
+			.collect(),
+		ctx.db
+			.query('notifications')
+			.withIndex('by_boardId', (q) => q.eq('boardId', id))
+			.collect()
+	]);
 
 	// Group comment counts by taskId for efficient patching
-	const taskCommentCounts = new Map<string, number>();
+	const taskCommentCounts = new Map<Id<'tasks'>, number>();
 	for (const comment of comments) {
 		taskCommentCounts.set(
 			comment.taskId,
@@ -498,36 +562,18 @@ async function removeBoardCore(
 		);
 	}
 
-	for (const comment of comments) {
-		await ctx.db.delete(comment._id);
-	}
-
-	// Decrement boardCommentCount on each affected task
-	for (const [taskId, count] of taskCommentCounts) {
-		const task = await ctx.db.get(taskId as Id<'tasks'>);
-		if (task) {
-			const newCount = Math.max(0, (task.boardCommentCount ?? 0) - count);
-			await ctx.db.patch(task._id, { boardCommentCount: newCount });
-		}
-	}
-
-	// Delete all chat messages for this board
-	const messages = await ctx.db
-		.query('boardMessages')
-		.withIndex('by_boardId', (q) => q.eq('boardId', id))
-		.collect();
-	for (const message of messages) {
-		await ctx.db.delete(message._id);
-	}
-
-	// Delete all notifications for this board
-	const notifications = await ctx.db
-		.query('notifications')
-		.withIndex('by_boardId', (q) => q.eq('boardId', id))
-		.collect();
-	for (const notification of notifications) {
-		await ctx.db.delete(notification._id);
-	}
+	await Promise.all([
+		...comments.map((comment) => ctx.db.delete(comment._id)),
+		...[...taskCommentCounts.entries()].map(async ([taskId, count]) => {
+			const task = await ctx.db.get(taskId);
+			if (task) {
+				const newCount = Math.max(0, (task.boardCommentCount ?? 0) - count);
+				await ctx.db.patch(task._id, { boardCommentCount: newCount });
+			}
+		}),
+		...messages.map((message) => ctx.db.delete(message._id)),
+		...notifications.map((notification) => ctx.db.delete(notification._id))
+	]);
 
 	await ctx.db.delete(id);
 }
@@ -570,13 +616,17 @@ export const publicGetBySlug = query({
 	handler: async (ctx, args) => {
 		const board = await validateBoardAccess(ctx, args.slug, args.password);
 
-		const tasks = await fetchBoardTasks(ctx, board);
-
-		// Fetch all priority tags for this user (so the UI can show the selector)
+		// Fetch all user tags once — shared by task resolution and priority selector
 		const allTags = await ctx.db
 			.query('tags')
 			.withIndex('by_userId', (q) => q.eq('userId', board.userId))
 			.collect();
+		const tagMap = new Map<Id<'tags'>, Doc<'tags'>>(
+			allTags.map((t) => [t._id, t])
+		);
+
+		const tasks = await fetchBoardTasks(ctx, board, tagMap);
+
 		const priorityTags = allTags
 			.filter((t) => t.type === 'priority')
 			.sort((a, b) => a.name.localeCompare(b.name));
@@ -1010,12 +1060,17 @@ const boardStatusValidator = v.union(
 async function serializeBoard(
 	ctx: QueryCtx | MutationCtx,
 	board: Doc<'boards'>,
-	includeCommentCount = false
+	includeCommentCount = false,
+	preloadedTagMap?: Map<Id<'tags'>, Doc<'tags'>>
 ) {
 	const filterTags = board.filter.tagIds
-		? (
-				await Promise.all(board.filter.tagIds.map((id) => ctx.db.get(id)))
-			).filter((t): t is Doc<'tags'> => t !== null)
+		? preloadedTagMap
+			? board.filter.tagIds
+					.map((id) => preloadedTagMap.get(id))
+					.filter((t): t is Doc<'tags'> => t !== undefined)
+			: (
+					await Promise.all(board.filter.tagIds.map((id) => ctx.db.get(id)))
+				).filter((t): t is Doc<'tags'> => t !== null)
 		: [];
 
 	const base = {
@@ -1080,7 +1135,14 @@ export const listForUser = internalQuery({
 			.withIndex('by_userId', (q) => q.eq('userId', args.userId))
 			.collect();
 
-		return await Promise.all(boards.map((b) => serializeBoard(ctx, b, false)));
+		const tagMap = await fetchTagMap(
+			ctx,
+			boards.flatMap((b) => b.filter.tagIds ?? [])
+		);
+
+		return await Promise.all(
+			boards.map((b) => serializeBoard(ctx, b, false, tagMap))
+		);
 	}
 });
 
@@ -1322,19 +1384,19 @@ export const getCommentsByTaskForUser = internalQuery({
 			.withIndex('by_taskId', (q) => q.eq('taskId', args.taskId))
 			.collect();
 
-		const resolved = await Promise.all(
-			comments.map(async (comment) => {
-				const board = await ctx.db.get(comment.boardId);
-				return {
-					id: comment._id,
-					boardId: comment.boardId,
-					boardName: board?.name ?? 'unknown board',
-					authorName: comment.authorName,
-					content: comment.content,
-					createdAt: comment.createdAt
-				};
-			})
+		const boardMap = await fetchBoardMap(
+			ctx,
+			comments.map((c) => c.boardId)
 		);
+
+		const resolved = comments.map((comment) => ({
+			id: comment._id,
+			boardId: comment.boardId,
+			boardName: boardMap.get(comment.boardId)?.name ?? 'unknown board',
+			authorName: comment.authorName,
+			content: comment.content,
+			createdAt: comment.createdAt
+		}));
 
 		return resolved.sort((a, b) => a.createdAt - b.createdAt);
 	}

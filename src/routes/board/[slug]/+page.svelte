@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { ConvexClient } from 'convex/browser';
-	import { PUBLIC_CONVEX_URL } from '$env/static/public';
+	import { useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
 	import TagBadge from '$lib/components/tags/TagBadge.svelte';
 	import TaskStatusBadge from '$lib/components/tasks/TaskStatusBadge.svelte';
@@ -9,6 +8,7 @@
 	import { stripMetadata } from '$lib/parser';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { onDestroy, tick } from 'svelte';
+	import '$lib/styles/app-fonts.css';
 
 	const slug = page.params.slug ?? '';
 
@@ -85,26 +85,15 @@
 	let elapsedTime = $state('');
 	let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 
-	// ── Convex client for real-time subscriptions ──────────────────
-	let convexClient: ConvexClient | null = null;
+	// ── Shared Convex client for real-time subscriptions ───────────
+	const convexClient = useConvexClient();
 	let unsubscribeFns: Array<() => void> = [];
 
 	const STORAGE_KEY = `wq_board_${slug}`;
 
-	// Attempt to restore session from localStorage
-	if (typeof window !== 'undefined') {
-		try {
-			const stored = localStorage.getItem(STORAGE_KEY);
-			if (stored) {
-				const parsed = JSON.parse(stored);
-				password = parsed.password;
-				displayName = parsed.displayName;
-				// Will attempt auth on mount
-				attemptAuth(parsed.password, parsed.displayName);
-			}
-		} catch {
-			// Invalid stored data
-		}
+	function clearSubscriptions() {
+		for (const unsub of unsubscribeFns) unsub();
+		unsubscribeFns = [];
 	}
 
 	function formatElapsed(startMs: number): string {
@@ -117,21 +106,7 @@
 		return `${m}:${String(s).padStart(2, '0')}`;
 	}
 
-	function setupRealtimeSubscription(pw: string) {
-		convexClient = new ConvexClient(PUBLIC_CONVEX_URL);
-
-		// Board data subscription
-		unsubscribeFns.push(
-			convexClient.onUpdate(
-				api.boards.publicGetBySlug,
-				{ slug, password: pw },
-				(result) => {
-					// eslint-disable-next-line @typescript-eslint/no-explicit-any
-					boardData = result as any;
-				}
-			)
-		);
-
+	function subscribeAncillary(pw: string) {
 		// Chat messages subscription
 		unsubscribeFns.push(
 			convexClient.onUpdate(
@@ -174,58 +149,96 @@
 		);
 	}
 
-	async function attemptAuth(pw: string, name: string) {
+	function attemptAuth(pw: string, name: string) {
+		clearSubscriptions();
 		isLoading = true;
 		authError = '';
 
+		let resolved = false;
+		let failed = false;
+
+		const unsubBoard = convexClient.onUpdate(
+			api.boards.publicGetBySlug,
+			{ slug, password: pw },
+			(result) => {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				boardData = result as any;
+
+				if (!resolved) {
+					resolved = true;
+					password = pw;
+					displayName = name;
+					isAuthenticated = true;
+					isLoading = false;
+
+					// Persist to localStorage (ignore quota/privacy-mode errors)
+					if (typeof window !== 'undefined') {
+						try {
+							localStorage.setItem(
+								STORAGE_KEY,
+								JSON.stringify({
+									password: pw,
+									displayName: name
+								})
+							);
+						} catch {
+							// Ignore storage write errors
+						}
+					}
+
+					// Subscribe to chat and active session on the same client
+					subscribeAncillary(pw);
+				}
+			},
+			(error) => {
+				failed = true;
+				const msg =
+					error instanceof Error ? error.message : 'Authentication failed';
+				if (msg.includes('Invalid password')) {
+					authError = 'invalid password';
+				} else if (msg.includes('not active')) {
+					authError = 'this board is not active';
+				} else if (msg.includes('not found')) {
+					authError = 'board not found';
+				} else {
+					authError = msg;
+				}
+
+				clearSubscriptions();
+				boardData = null;
+				chatMessages = [];
+				activeSession = null;
+				clearInterval(elapsedTimer);
+				isAuthenticated = false;
+				isLoading = false;
+
+				// Clear stored credentials on auth failure
+				if (typeof window !== 'undefined') {
+					localStorage.removeItem(STORAGE_KEY);
+				}
+			}
+		);
+
+		if (failed) {
+			unsubBoard();
+		} else {
+			unsubscribeFns.push(unsubBoard);
+		}
+	}
+
+	// Attempt to restore session from localStorage
+	if (typeof window !== 'undefined') {
 		try {
-			// Create a temporary client to validate
-			const tempClient = new ConvexClient(PUBLIC_CONVEX_URL);
-			const result = await tempClient.query(api.boards.publicGetBySlug, {
-				slug,
-				password: pw
-			});
-			await tempClient.close();
-
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			boardData = result as any;
-			password = pw;
-			displayName = name;
-			isAuthenticated = true;
-
-			// Persist to localStorage
-			if (typeof window !== 'undefined') {
-				localStorage.setItem(
-					STORAGE_KEY,
-					JSON.stringify({
-						password: pw,
-						displayName: name
-					})
-				);
+			const stored = localStorage.getItem(STORAGE_KEY);
+			if (stored) {
+				const parsed = JSON.parse(stored);
+				password = parsed.password;
+				displayName = parsed.displayName;
+				// Will attempt auth on mount
+				attemptAuth(parsed.password, parsed.displayName);
 			}
-
-			// Setup real-time subscriptions
-			setupRealtimeSubscription(pw);
-		} catch (error) {
-			const msg =
-				error instanceof Error ? error.message : 'Authentication failed';
-			if (msg.includes('Invalid password')) {
-				authError = 'invalid password';
-			} else if (msg.includes('not active')) {
-				authError = 'this board is not active';
-			} else if (msg.includes('not found')) {
-				authError = 'board not found';
-			} else {
-				authError = msg;
-			}
-			isAuthenticated = false;
-
-			// Clear stored credentials on auth failure
-			if (typeof window !== 'undefined') {
-				localStorage.removeItem(STORAGE_KEY);
-			}
-		} finally {
-			isLoading = false;
+		} catch {
+			// Invalid stored data
 		}
 	}
 
@@ -249,17 +262,11 @@
 		if (typeof window !== 'undefined') {
 			localStorage.removeItem(STORAGE_KEY);
 		}
-		for (const unsub of unsubscribeFns) unsub();
-		unsubscribeFns = [];
-		if (convexClient) {
-			convexClient.close();
-			convexClient = null;
-		}
+		clearSubscriptions();
 	}
 
 	onDestroy(() => {
-		for (const unsub of unsubscribeFns) unsub();
-		if (convexClient) convexClient.close();
+		clearSubscriptions();
 		clearInterval(elapsedTimer);
 	});
 

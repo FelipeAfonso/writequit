@@ -78,15 +78,11 @@ export const list = query({
 		const user = await getCurrentUser(ctx);
 		if (user === null) return [];
 
-		const invoices = await ctx.db
+		return await ctx.db
 			.query('invoices')
 			.withIndex('by_userId_createdAt', (q) => q.eq('userId', user._id))
+			.order('desc')
 			.collect();
-
-		// Newest first
-		invoices.sort((a, b) => b.createdAt - a.createdAt);
-
-		return invoices;
 	}
 });
 
@@ -310,13 +306,13 @@ export const listForUser = internalQuery({
 		let invoices = await ctx.db
 			.query('invoices')
 			.withIndex('by_userId_createdAt', (q) => q.eq('userId', args.userId))
+			.order('desc')
 			.collect();
 
 		if (args.status !== undefined) {
 			invoices = invoices.filter((inv) => inv.status === args.status);
 		}
 
-		invoices.sort((a, b) => b.createdAt - a.createdAt);
 		return invoices.slice(0, limit).map(serializeInvoice);
 	}
 });

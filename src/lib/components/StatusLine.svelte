@@ -1,10 +1,8 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { useQuery, useConvexClient } from 'convex-svelte';
+	import { useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
 	import type { FunctionReturnType } from 'convex/server';
-	import { PRELOADED_ACTIVE_SESSION_CTX } from '$lib/utils/preload';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
 	import {
 		matchCommands,
@@ -12,20 +10,16 @@
 		type Command
 	} from '$lib/utils/commands';
 
-	// ── Active session (from old StatusBar) ────────────────────────
+	// ── Active session (from app layout) ───────────────────────────
 	type ActiveSession = FunctionReturnType<typeof api.sessions.active>;
 
+	interface Props {
+		activeSession?: ActiveSession | null;
+	}
+
+	let { activeSession = null }: Props = $props();
+
 	const client = useConvexClient();
-	const preloadedActiveSession = getContext<ActiveSession | undefined>(
-		PRELOADED_ACTIVE_SESSION_CTX
-	);
-	const activeSession = useQuery(
-		api.sessions.active,
-		{},
-		{
-			initialData: preloadedActiveSession
-		}
-	);
 
 	let elapsed = $state('00:00:00');
 	let intervalId: ReturnType<typeof setInterval> | undefined;
@@ -41,7 +35,7 @@
 	}
 
 	function updateElapsed() {
-		const session = activeSession.data;
+		const session = activeSession;
 		if (!session) return;
 		const now = Date.now();
 		const diff = now - session.startTime;
@@ -49,7 +43,7 @@
 	}
 
 	$effect(() => {
-		if (activeSession.data) {
+		if (activeSession) {
 			updateElapsed();
 			intervalId = setInterval(updateElapsed, 1000);
 		} else {
@@ -294,9 +288,9 @@
 			</div>
 		{/if}
 
-		{#if !commandPalette.isOpen && activeSession.data}
+		{#if !commandPalette.isOpen && activeSession}
 			<!-- ── TIMER MODE ─────────────────────────────── -->
-			{@const session = activeSession.data}
+			{@const session = activeSession}
 			<div
 				class="absolute inset-0 flex items-center"
 				transition:fade={{ duration: 120 }}
@@ -355,7 +349,7 @@
 			</div>
 		{/if}
 
-		{#if !commandPalette.isOpen && !activeSession.data}
+		{#if !commandPalette.isOpen && !activeSession}
 			<!-- ── IDLE MODE ──────────────────────────────── -->
 			<div
 				class="absolute inset-0 flex items-center"

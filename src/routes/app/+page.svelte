@@ -1,8 +1,14 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { sortTags } from '$lib/utils/tags';
 	import { compareTasks } from '$lib/utils/taskSort';
@@ -28,8 +34,9 @@
 	let searchQuery = $derived(data.searchQuery ?? '');
 	let isSearching = $derived(searchQuery.length > 0);
 
-	// ── Server-side user settings ──────────────────────────────────
-	const userSettings = useQuery(api.users.getSettings, {});
+	// ── Server-side user settings (shared live layout subscription) ─
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 
 	// Apply server defaults to the local settings once on load
 	$effect(() => {
@@ -83,7 +90,7 @@
 	/** Reactive Set view of the persisted tag IDs. */
 	let activeTagIds = $derived(new SvelteSet(settings.activeTagIds));
 
-	const PAGE_SIZE = 10;
+	const PAGE_SIZE = 25;
 
 	/** Build query args based on the active status filter. */
 	let statusArg = $derived(
@@ -164,9 +171,7 @@
 	 * always appear above inbox.  Uses the shared comparator from taskSort.
 	 */
 	let sortedTasks = $derived.by(() => {
-		return [...filteredTasks].sort((a: any, b: any) =>
-			compareTasks(a, b, getTag)
-		);
+		return [...filteredTasks].sort((a, b) => compareTasks(a, b, getTag));
 	});
 
 	// ── Auto-load for tag filtering ──────────────────────────────────

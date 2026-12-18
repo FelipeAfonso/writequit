@@ -2,7 +2,6 @@ import { query, mutation, internalMutation } from './_generated/server';
 import { getCurrentUser, getCurrentUserOrThrow } from './users.js';
 import type { MutationCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
-import { v } from 'convex/values';
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -27,7 +26,6 @@ export const isAdmin = query({
 	args: {},
 	handler: async (ctx) => {
 		const user = await getCurrentUser(ctx);
-		console.log('user', user);
 		if (user === null) return false;
 
 		return user.role === 'admin';
