@@ -1,8 +1,14 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { sortTags } from '$lib/utils/tags';
 	import { compareTasks } from '$lib/utils/taskSort';
@@ -28,14 +34,9 @@
 	let searchQuery = $derived(data.searchQuery ?? '');
 	let isSearching = $derived(searchQuery.length > 0);
 
-	// ── Server-side user settings ──────────────────────────────────
-	const userSettings = useQuery(
-		api.users.getSettings,
-		() => (auth.isAuthenticated ? {} : 'skip'),
-		() => ({
-			initialData: data.layoutPreloaded?.settings
-		})
-	);
+	// ── Server-side user settings (shared live layout subscription) ─
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 
 	// Apply server defaults to the local settings once on load
 	$effect(() => {
@@ -44,9 +45,7 @@
 		}
 	});
 
-	let viMode = $derived(
-		userSettings.data?.viMode ?? data.layoutPreloaded?.settings?.viMode ?? false
-	);
+	let viMode = $derived(userSettings.data?.viMode ?? false);
 
 	// Register page-specific command actions
 	$effect(() => {

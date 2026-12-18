@@ -7,6 +7,13 @@
 	import { api } from '$convex/_generated/api';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { detectTimezone, TIMEZONE_CTX } from '$lib/utils/datetime';
+	import {
+		USER_SETTINGS_CTX,
+		ACTIVE_SESSION_CTX,
+		type LiveQueryState,
+		type UserSettings,
+		type ActiveSession
+	} from '$lib/utils/appContext';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
 	import StatusLine from '$lib/components/StatusLine.svelte';
 	import Tutorial from '$lib/components/Tutorial.svelte';
@@ -29,7 +36,7 @@
 	);
 	let isAdminUser = $derived(adminQuery.data === true);
 
-	// ── Timezone ────────────────────────────────────────────────────
+	// ── Timezone & shared live layout queries ───────────────────────
 	const userSettings = useQuery(
 		api.users.getSettings,
 		() => (auth.isAuthenticated ? {} : 'skip'),
@@ -37,18 +44,35 @@
 			initialData: data.layoutPreloaded?.settings
 		})
 	);
+	let liveUserSettings = $derived(
+		userSettings.data !== undefined
+			? userSettings.data
+			: auth.isLoading || userSettings.isLoading
+				? data.layoutPreloaded?.settings
+				: undefined
+	);
 	const browserTz = detectTimezone();
 
 	// Use server-stored timezone if available, otherwise fall back to browser.
-	let timezone = $derived(
-		userSettings.data?.timezone ??
-			data.layoutPreloaded?.settings?.timezone ??
-			browserTz
-	);
+	let timezone = $derived(liveUserSettings?.timezone ?? browserTz);
 
 	// Provide timezone to all child components via Svelte context.
 	// We pass a getter function so consumers always read the latest value.
 	setContext(TIMEZONE_CTX, () => timezone);
+
+	// Share the live userSettings subscription with child pages so they never
+	// seed forms or defaults from a stale one-time layout preload snapshot.
+	setContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX, {
+		get data() {
+			return liveUserSettings;
+		},
+		get isLoading() {
+			return (
+				liveUserSettings === undefined &&
+				(auth.isLoading || userSettings.isLoading)
+			);
+		}
+	});
 
 	// ── Active session ──────────────────────────────────────────────
 	const activeSession = useQuery(
@@ -66,6 +90,19 @@
 				? (data.layoutPreloaded?.activeSession ?? null)
 				: null
 	);
+
+	setContext<LiveQueryState<ActiveSession>>(ACTIVE_SESSION_CTX, {
+		get data() {
+			return activeSessionData;
+		},
+		get isLoading() {
+			return (
+				activeSession.data === undefined &&
+				data.layoutPreloaded?.activeSession === undefined &&
+				(auth.isLoading || activeSession.isLoading)
+			);
+		}
+	});
 
 	// Auto-detect and persist timezone on first visit (one-time)
 	let tzPersisted = false;

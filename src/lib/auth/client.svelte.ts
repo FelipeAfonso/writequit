@@ -105,6 +105,7 @@ export function setupWorkOSAuth(
 	let hasInitialized = false;
 	let authAttached = false;
 	let inFlightSyncKey: string | null = null;
+	let inFlightSyncPromise: Promise<void> | null = null;
 
 	// ── Lazy AuthKit client loader ───────────────────────────────
 
@@ -165,8 +166,14 @@ export function setupWorkOSAuth(
 					syncTokenCookie(token);
 					isAuthenticated = true;
 
-					// Upsert user document in Convex in the background
-					void storeUser(convexUrl, token, user);
+					// Wait for the initial user upsert in this tab so a brand-new user's
+					// Convex document exists before /app mounts and runs mutations.
+					// Repeat loads in the same tab hit the sessionStorage memo and stay non-blocking.
+					if (hasSyncedUserInTab()) {
+						void storeUser(convexUrl, token, user);
+					} else {
+						await storeUser(convexUrl, token, user);
+					}
 				} else {
 					currentAccessToken = null;
 					syncTokenCookie(null);
@@ -239,6 +246,15 @@ export function setupWorkOSAuth(
 		);
 	}
 
+	function hasSyncedUserInTab(): boolean {
+		if (typeof sessionStorage === 'undefined') return false;
+		try {
+			return sessionStorage.getItem(USER_SYNCED_KEY) !== null;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
 	 * Upsert the user document in Convex via an HTTP client call.
 	 * We use an HTTP client so this works independently of the
@@ -248,7 +264,7 @@ export function setupWorkOSAuth(
 	 * (name, email, pictureUrl), so we pass them from the client-side
 	 * SDK's User object.
 	 */
-	async function storeUser(
+	function storeUser(
 		url: string,
 		token: string,
 		user: {
@@ -257,7 +273,7 @@ export function setupWorkOSAuth(
 			email: string;
 			profilePictureUrl: string | null;
 		}
-	) {
+	): Promise<void> {
 		const name =
 			[user.firstName, user.lastName].filter(Boolean).join(' ') || undefined;
 		const args = {
@@ -270,36 +286,41 @@ export function setupWorkOSAuth(
 		if (typeof sessionStorage !== 'undefined') {
 			try {
 				if (sessionStorage.getItem(USER_SYNCED_KEY) === serialized) {
-					return;
+					return Promise.resolve();
 				}
 			} catch {
 				// Ignore storage read errors
 			}
 		}
 
-		if (inFlightSyncKey === serialized) {
-			return;
+		if (inFlightSyncKey === serialized && inFlightSyncPromise) {
+			return inFlightSyncPromise;
 		}
 
 		inFlightSyncKey = serialized;
-		try {
-			const httpClient = new ConvexHttpClient(url);
-			httpClient.setAuth(token);
-			await httpClient.mutation('users:store' as never, args as never);
-			if (typeof sessionStorage !== 'undefined') {
-				try {
-					sessionStorage.setItem(USER_SYNCED_KEY, serialized);
-				} catch {
-					// Ignore storage write errors
+		const syncPromise = (async () => {
+			try {
+				const httpClient = new ConvexHttpClient(url);
+				httpClient.setAuth(token);
+				await httpClient.mutation('users:store' as never, args as never);
+				if (typeof sessionStorage !== 'undefined') {
+					try {
+						sessionStorage.setItem(USER_SYNCED_KEY, serialized);
+					} catch {
+						// Ignore storage write errors
+					}
+				}
+			} catch (error) {
+				console.error('Failed to store user in Convex:', error);
+			} finally {
+				if (inFlightSyncKey === serialized) {
+					inFlightSyncKey = null;
+					inFlightSyncPromise = null;
 				}
 			}
-		} catch (error) {
-			console.error('Failed to store user in Convex:', error);
-		} finally {
-			if (inFlightSyncKey === serialized) {
-				inFlightSyncKey = null;
-			}
-		}
+		})();
+		inFlightSyncPromise = syncPromise;
+		return syncPromise;
 	}
 
 	// Start initialization synchronously on auth routes so Convex pauses the

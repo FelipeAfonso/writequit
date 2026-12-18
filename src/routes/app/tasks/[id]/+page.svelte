@@ -5,6 +5,11 @@
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
 	import { useAuthState } from '$lib/auth';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
 	import {
@@ -28,10 +33,9 @@
 
 	let taskId = $derived(page.params.id);
 
-	// Server-side user settings for vi mode
-	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.layoutPreloaded?.settings
-	}));
+	// Server-side user settings for vi mode (shared live layout subscription)
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 	let viMode = $derived(userSettings.data?.viMode ?? false);
 
 	const task = useQuery(

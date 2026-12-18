@@ -6,6 +6,11 @@
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { sortTags } from '$lib/utils/tags';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
+	import {
+		ACTIVE_SESSION_CTX,
+		type LiveQueryState,
+		type ActiveSession
+	} from '$lib/utils/appContext';
 	import SessionCard from '$lib/components/sessions/SessionCard.svelte';
 	import TagFilter from '$lib/components/tags/TagFilter.svelte';
 	import TagBadge from '$lib/components/tags/TagBadge.svelte';
@@ -60,10 +65,9 @@
 		initialData: data.preloaded?.tags
 	}));
 
-	// Active session query
-	const activeSession = useQuery(api.sessions.active, {}, () => ({
-		initialData: data.layoutPreloaded?.activeSession
-	}));
+	// Active session (shared live layout subscription)
+	const activeSession =
+		getContext<LiveQueryState<ActiveSession>>(ACTIVE_SESSION_CTX);
 
 	let sortedTags = $derived(allTags.data ? sortTags(allTags.data) : []);
 

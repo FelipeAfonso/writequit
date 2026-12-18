@@ -146,6 +146,8 @@ async function fetchBoardTasks(
 		);
 	}
 
+	if (tasks.length === 0) return [];
+
 	// Count per-board comments in one query and deduplicate tag reads
 	const [boardComments, tagMap] = await Promise.all([
 		ctx.db

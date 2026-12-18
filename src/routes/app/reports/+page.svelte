@@ -1,8 +1,13 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import TagBadge from '$lib/components/tags/TagBadge.svelte';
 	import {
 		formatDate,
@@ -83,9 +88,8 @@
 	const user = useQuery(api.users.currentUser, {}, () => ({
 		initialData: data.preloaded?.user
 	}));
-	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.layoutPreloaded?.settings
-	}));
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 	const invoices = useQuery(api.invoices.list, {}, () => ({
 		initialData: data.preloaded?.invoices
 	}));
@@ -419,6 +423,10 @@
 		invoiceSaving = true;
 
 		try {
+			// Load the PDF module before saving so a chunk-load failure never
+			// leaves a saved invoice behind for a retry to duplicate.
+			const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
+
 			// Save invoice defaults to settings for next time
 			await client.mutation(api.users.updateSettings, {
 				invoiceFromAddress: invFromAddress || undefined,
@@ -458,6 +466,13 @@
 				id: invoiceId as any
 			});
 
+			showInvoiceForm = false;
+
+			// Reset form state for next time
+			invNumber = '';
+			invNumberPrefilled = false;
+			customLineItems = [];
+
 			if (created) {
 				// Generate and download PDF
 				const pdfData: InvoiceData = {
@@ -483,17 +498,19 @@
 					theme: invTheme
 				};
 
-				const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
-				downloadInvoicePdf(pdfData);
+				try {
+					downloadInvoicePdf(pdfData);
+					invoiceSuccess = `invoice created: ${created.invoiceNumber}`;
+				} catch (pdfErr) {
+					invoiceSuccess = `invoice saved: ${created.invoiceNumber}`;
+					invoiceError =
+						pdfErr instanceof Error
+							? `invoice saved, but PDF download failed: ${pdfErr.message}`
+							: 'invoice saved, but PDF download failed — use download below';
+				}
+			} else {
+				invoiceSuccess = 'invoice created: success';
 			}
-
-			invoiceSuccess = `invoice created: ${created?.invoiceNumber ?? 'success'}`;
-			showInvoiceForm = false;
-
-			// Reset form state for next time
-			invNumber = '';
-			invNumberPrefilled = false;
-			customLineItems = [];
 		} catch (err) {
 			invoiceError =
 				err instanceof Error ? err.message : 'failed to create invoice';
@@ -532,11 +549,11 @@
 		createdAt: number;
 	}
 
-	let downloadingInvoiceId = $state<string | null>(null);
+	const downloadingInvoiceIds = new SvelteSet<string>();
 
 	async function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
-		if (downloadingInvoiceId === inv._id) return;
-		downloadingInvoiceId = inv._id;
+		if (downloadingInvoiceIds.has(inv._id)) return;
+		downloadingInvoiceIds.add(inv._id);
 		invoiceError = '';
 		try {
 			const pdfData: InvoiceData = {
@@ -565,9 +582,7 @@
 			invoiceError =
 				err instanceof Error ? err.message : 'failed to download invoice PDF';
 		} finally {
-			if (downloadingInvoiceId === inv._id) {
-				downloadingInvoiceId = null;
-			}
+			downloadingInvoiceIds.delete(inv._id);
 		}
 	}
 
@@ -1254,10 +1269,10 @@
 									type="button"
 									class="cursor-copy border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-wait disabled:opacity-50"
 									title="download PDF"
-									disabled={downloadingInvoiceId === invRecord._id}
+									disabled={downloadingInvoiceIds.has(invRecord._id)}
 									onclick={() => redownloadInvoice(invRecord, dlTheme)}
 								>
-									{downloadingInvoiceId === invRecord._id
+									{downloadingInvoiceIds.has(invRecord._id)
 										? 'generating...'
 										: 'download'}
 								</button>
