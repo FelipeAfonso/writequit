@@ -121,9 +121,11 @@ export const markAllRead = mutation({
 			)
 			.collect();
 
-		for (const notification of unread) {
-			await ctx.db.patch(notification._id, { isRead: true });
-		}
+		await Promise.all(
+			unread.map((notification) =>
+				ctx.db.patch(notification._id, { isRead: true })
+			)
+		);
 	}
 });
 
@@ -144,9 +146,9 @@ export const cleanup = internalMutation({
 			.filter((q) => q.lt(q.field('createdAt'), cutoff))
 			.take(500);
 
-		for (const notification of old) {
-			await ctx.db.delete(notification._id);
-		}
+		await Promise.all(
+			old.map((notification) => ctx.db.delete(notification._id))
+		);
 	}
 });
 
@@ -230,9 +232,11 @@ export const markAllReadForUser = internalMutation({
 			)
 			.collect();
 
-		for (const notification of unread) {
-			await ctx.db.patch(notification._id, { isRead: true });
-		}
+		await Promise.all(
+			unread.map((notification) =>
+				ctx.db.patch(notification._id, { isRead: true })
+			)
+		);
 		return { markedCount: unread.length };
 	}
 });

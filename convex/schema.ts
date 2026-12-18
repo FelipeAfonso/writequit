@@ -194,7 +194,8 @@ export default defineSchema({
 		updatedAt: v.number()
 	})
 		.index('by_userId', ['userId'])
-		.index('by_userId_startTime', ['userId', 'startTime']),
+		.index('by_userId_startTime', ['userId', 'startTime'])
+		.index('by_userId_endTime', ['userId', 'endTime']),
 
 	// ── Report notes (MCP-only agent notes included in PDF work reports) ──
 
