@@ -188,6 +188,15 @@
 		maybeLoadMore(selectedIndex);
 	}
 
+	/**
+	 * Select a task before its status changes, so the selection (and scroll
+	 * position) follows it to its new group instead of losing track of it.
+	 */
+	function handleStatusClick(id: string) {
+		selectedIndex = tasks.findIndex((t) => t._id === id);
+		onstatuschange?.(id);
+	}
+
 	function handleKeydown(e: KeyboardEvent) {
 		if (isEditableTarget(e)) return;
 
@@ -352,7 +361,7 @@
 				selected={i === selectedIndex}
 				boardCommentCount={task.boardCommentCount}
 				boardCommentSeenCount={task.boardCommentSeenCount}
-				{onstatuschange}
+				onstatuschange={handleStatusClick}
 			/>
 		{/each}
 	</div>
