@@ -284,9 +284,21 @@ describe('login and logout', () => {
 		await visit(next);
 		expect(next.locals.auth?.sessionId).toBe('session_1');
 
-		const end = await redirectOf(() => logout.GET(next as never));
+		const end = await redirectOf(() => logout.POST(next as never));
 		expect(end.searchParams.get('session_id')).toBe('session_1');
 		expect(next.cookies.get('wq_session')).toBeUndefined();
+	});
+
+	test('logout fails visibly when it cannot end the WorkOS session', async () => {
+		onRefresh = networkError;
+		const event = createEvent(await sealedCookie(-60), '/auth/logout');
+		await visit(event);
+		const { POST } = await import('../../routes/auth/logout/+server');
+
+		expect(() => POST(event as never)).toThrow(
+			expect.objectContaining({ status: 503 })
+		);
+		expect(event.cookies.get('wq_session')).toBeDefined();
 	});
 
 	test('a callback this browser did not start is refused', async () => {

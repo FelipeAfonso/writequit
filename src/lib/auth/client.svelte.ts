@@ -22,6 +22,8 @@ const LEGACY_REFRESH_TOKEN_KEY = 'workos:refresh-token';
 export interface AuthState {
 	readonly isLoading: boolean;
 	readonly isAuthenticated: boolean;
+	/** Convex refused valid tokens. The session itself is fine. */
+	readonly isRejected: boolean;
 }
 
 export interface AuthActions {
@@ -45,11 +47,13 @@ interface WorkOSAuthContext {
 export function setupWorkOSAuth(convexClient: ConvexClient) {
 	let isLoading = $state(true);
 	let isAuthenticated = $state(false);
+	let isRejected = $state(false);
 	let isAttached = false;
 
-	function markSignedOut() {
+	function detach(rejected: boolean) {
 		isAuthenticated = false;
 		isLoading = false;
+		isRejected = rejected;
 		// Let the next visit to /app attach again without a page reload.
 		isAttached = false;
 	}
@@ -63,6 +67,7 @@ export function setupWorkOSAuth(convexClient: ConvexClient) {
 		if (!browser || isAttached) return;
 		isAttached = true;
 		isLoading = true;
+		isRejected = false;
 
 		try {
 			localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
@@ -76,7 +81,7 @@ export function setupWorkOSAuth(convexClient: ConvexClient) {
 				// null as a sign-out and does not ask again.
 				const token = await fetchAccessToken(forceRefreshToken);
 				if (token === null) {
-					markSignedOut();
+					detach(false);
 				} else {
 					isAuthenticated = true;
 					isLoading = false;
@@ -84,21 +89,27 @@ export function setupWorkOSAuth(convexClient: ConvexClient) {
 				return token;
 			},
 			(isAuthd) => {
-				// Convex rejected freshly issued tokens and gave up
-				if (!isAuthd) markSignedOut();
+				// Also called after a null token, once we have detached. If we
+				// are still attached, Convex refused freshly issued tokens.
+				if (!isAuthd && isAttached) detach(true);
 			}
 		);
 	}
 
 	// ── Sign in / sign out ───────────────────────────────────────
 	// Full navigations: both routes redirect to WorkOS-hosted pages.
+	// Signing out is a POST so that a link on another site can't do it.
 
 	function signIn() {
 		window.location.href = '/auth/login';
 	}
 
 	function signOut() {
-		window.location.href = '/auth/logout';
+		const form = document.createElement('form');
+		form.method = 'POST';
+		form.action = '/auth/logout';
+		document.body.append(form);
+		form.submit();
 	}
 
 	// ── Expose via context ───────────────────────────────────────
@@ -110,6 +121,9 @@ export function setupWorkOSAuth(convexClient: ConvexClient) {
 			},
 			get isAuthenticated() {
 				return isAuthenticated;
+			},
+			get isRejected() {
+				return isRejected;
 			}
 		},
 		actions: { signIn, signOut, ensureInitialized }

@@ -17,9 +17,19 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			client.query(api.sessions.active)
 		]);
 
-		// Normally created at login. Mutations fail without it, and the next
-		// login may be a month away.
-		if (user === null) await storeUser(locals.auth);
+		// The next login may be a month away, so repair a missing user document
+		// (mutations fail without it) and pick up profile changes here. The name
+		// is left alone: it can be edited in the app.
+		const { email, profilePictureUrl } = locals.auth.user;
+		if (
+			user === null ||
+			user.email !== email ||
+			(profilePictureUrl && user.image !== profilePictureUrl)
+		) {
+			await storeUser(locals.auth, { keepName: user !== null }).catch((err) =>
+				console.error('Failed to sync user to Convex:', err)
+			);
+		}
 
 		return {
 			hasAuth: true,

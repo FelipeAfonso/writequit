@@ -30,13 +30,13 @@ export function createServerConvexClient(
  * Upsert the user document in Convex. The access token has no profile
  * claims (name, email, picture), so they come from the WorkOS user object.
  */
-export async function storeUser({
-	user,
-	accessToken
-}: Pick<AuthSession, 'user' | 'accessToken'>): Promise<void> {
+export async function storeUser(
+	{ user, accessToken }: Pick<AuthSession, 'user' | 'accessToken'>,
+	{ keepName = false } = {}
+): Promise<void> {
+	const name = [user.firstName, user.lastName].filter(Boolean).join(' ');
 	await createClient(accessToken).mutation(api.users.store, {
-		name:
-			[user.firstName, user.lastName].filter(Boolean).join(' ') || undefined,
+		name: keepName ? undefined : name || undefined,
 		email: user.email,
 		image: user.profilePictureUrl ?? undefined
 	});
