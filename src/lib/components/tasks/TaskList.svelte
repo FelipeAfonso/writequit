@@ -143,8 +143,12 @@
 		if (trackedTaskId) {
 			const newIdx = tasks.findIndex((t) => t._id === trackedTaskId);
 			if (newIdx >= 0) {
-				selectedIndex = newIdx;
-				tick().then(() => scrollToSelected(newIdx));
+				// Scroll only when the task moved. Loading another page also
+				// lands here and must not pull the view back to the selection.
+				if (newIdx !== curIdx) {
+					selectedIndex = newIdx;
+					tick().then(() => scrollToSelected(newIdx));
+				}
 				return;
 			}
 		}
@@ -186,6 +190,15 @@
 		selectedIndex = clamp(idx);
 		scrollToSelected(selectedIndex);
 		maybeLoadMore(selectedIndex);
+	}
+
+	/**
+	 * Select a task before its status changes, so the selection (and scroll
+	 * position) follows it to its new group instead of losing track of it.
+	 */
+	function handleStatusClick(id: string) {
+		selectedIndex = tasks.findIndex((t) => t._id === id);
+		onstatuschange?.(id);
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -352,7 +365,7 @@
 				selected={i === selectedIndex}
 				boardCommentCount={task.boardCommentCount}
 				boardCommentSeenCount={task.boardCommentSeenCount}
-				{onstatuschange}
+				onstatuschange={handleStatusClick}
 			/>
 		{/each}
 	</div>

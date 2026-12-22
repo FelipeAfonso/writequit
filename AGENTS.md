@@ -50,12 +50,14 @@ bunx convex deploy       # Deploy Convex functions to production
 bunx convex functions    # List all Convex functions
 ```
 
-### No Testing Framework Yet
+### Testing
 
-Testing is not configured. When adding tests, use Vitest (SvelteKit's recommended test runner):
+Vitest runs `*.test.ts` files. Convex functions are tested against an in-memory
+backend with `convex-test` (see `convex/tasks.test.ts`), so tests never touch a
+real deployment.
 
 ```bash
-bun add -D vitest @testing-library/svelte
+bun run test
 ```
 
 ## Code Style Guidelines

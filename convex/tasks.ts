@@ -283,13 +283,16 @@ export const list = query({
 /**
  * List tasks with cursor-based pagination.
  *
- * Supports the same status filter as `list`. Tag and search filtering
- * are applied client-side across loaded pages.
+ * Open tasks (active, inbox) are a small working set whose order depends on
+ * tag priority, which no index can express. They are returned whole on the
+ * first page, so none can be stranded on a page that isn't loaded yet.
  *
- * Pagination uses database indexes for cursor stability, then each page
- * is re-sorted with the shared comparator (priority tag, due date,
- * completedAt for done tasks). The client also applies a final sort
- * across all loaded pages for cross-page correctness.
+ * Done tasks grow forever, so only they are paginated. The index order must
+ * match the display order (most recently completed first), otherwise a task
+ * just marked done can land beyond the loaded pages and vanish from the list.
+ *
+ * Tag filtering is applied client-side across loaded pages, and the client
+ * re-sorts everything it has loaded with the same comparator.
  */
 export const listPaginated = query({
 	args: {
@@ -302,30 +305,30 @@ export const listPaginated = query({
 			return { page: [], isDone: true, continueCursor: '' };
 		}
 		const userId = user._id;
+		const { status, paginationOpts } = args;
 
-		let result;
-
-		if (args.status !== undefined) {
-			result = await ctx.db
-				.query('tasks')
-				.withIndex('by_status_userId', (idx) =>
-					idx.eq('status', args.status!).eq('userId', userId)
-				)
-				.order('desc')
-				.paginate(args.paginationOpts);
-		} else {
-			result = await ctx.db
-				.query('tasks')
-				.withIndex('by_userId_statusPriority', (idx) =>
-					idx.eq('userId', userId)
-				)
-				.order('asc')
-				.paginate(args.paginationOpts);
+		let openTasks: Doc<'tasks'>[] = [];
+		if (paginationOpts.cursor === null && status !== 'done') {
+			const openStatuses = status ? [status] : (['active', 'inbox'] as const);
+			const groups = await Promise.all(
+				openStatuses.map((s) => listTasksCore(ctx, userId, s))
+			);
+			openTasks = await sortTasksByPriority(ctx, groups.flat());
 		}
 
-		// Re-sort within the page using the shared comparator
-		result.page = await sortTasksByPriority(ctx, result.page);
-		return result;
+		if (status !== undefined && status !== 'done') {
+			return { page: openTasks, isDone: true, continueCursor: '' };
+		}
+
+		const doneTasks = await ctx.db
+			.query('tasks')
+			.withIndex('by_userId_status_completedAt', (idx) =>
+				idx.eq('userId', userId).eq('status', 'done')
+			)
+			.order('desc')
+			.paginate(paginationOpts);
+
+		return { ...doneTasks, page: [...openTasks, ...doneTasks.page] };
 	}
 });
 
