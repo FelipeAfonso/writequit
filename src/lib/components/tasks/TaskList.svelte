@@ -143,8 +143,12 @@
 		if (trackedTaskId) {
 			const newIdx = tasks.findIndex((t) => t._id === trackedTaskId);
 			if (newIdx >= 0) {
-				selectedIndex = newIdx;
-				tick().then(() => scrollToSelected(newIdx));
+				// Scroll only when the task moved. Loading another page also
+				// lands here and must not pull the view back to the selection.
+				if (newIdx !== curIdx) {
+					selectedIndex = newIdx;
+					tick().then(() => scrollToSelected(newIdx));
+				}
 				return;
 			}
 		}
