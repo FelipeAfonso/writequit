@@ -1,9 +1,7 @@
-import { JWT_COOKIE_NAME } from '$lib/auth';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ cookies }) => {
-	const token = cookies.get(JWT_COOKIE_NAME);
+export const load: PageServerLoad = ({ locals }) => {
 	return {
-		isLoggedIn: !!token
+		isLoggedIn: locals.hasSession
 	};
 };

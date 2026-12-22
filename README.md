@@ -54,6 +54,9 @@ bun install
 ```sh
 PUBLIC_CONVEX_URL=https://your-deployment.convex.cloud
 PUBLIC_WORKOS_CLIENT_ID=your_workos_client_id
+WORKOS_API_KEY=your_workos_api_key
+# Encrypts the session cookie, 32+ characters: openssl rand -base64 32
+WORKOS_COOKIE_PASSWORD=your_cookie_password
 ```
 
 4. Set up Convex environment variables (in the Convex dashboard):

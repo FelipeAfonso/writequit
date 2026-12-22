@@ -120,7 +120,7 @@
 
 	// Auth guard: redirect to landing page if not authenticated
 	$effect(() => {
-		if (!auth.isLoading && !auth.isAuthenticated) {
+		if (!auth.isLoading && !auth.isAuthenticated && !auth.isRejected) {
 			goto('/');
 		}
 	});
@@ -1168,5 +1168,28 @@
 {:else if auth.isLoading}
 	<div class="flex h-screen items-center justify-center">
 		<p class="animate-pulse font-mono text-sm text-fg-muted">loading...</p>
+	</div>
+{:else if auth.isRejected}
+	<!-- Not a redirect to `/`: still logged in, so it would bounce back here -->
+	<div
+		class="flex h-screen flex-col items-center justify-center gap-4 font-mono text-sm"
+	>
+		<p class="text-red">E: the database refused your session</p>
+		<div class="flex gap-3">
+			<button
+				type="button"
+				class="cursor-pointer border border-primary px-3 py-1 text-primary hover:bg-surface-2"
+				onclick={() => window.location.reload()}
+			>
+				reload
+			</button>
+			<button
+				type="button"
+				class="cursor-pointer border border-border px-3 py-1 text-fg-muted hover:bg-surface-2"
+				onclick={() => signOut()}
+			>
+				sign out
+			</button>
+		</div>
 	</div>
 {/if}

@@ -3,8 +3,8 @@ import { api } from '$convex/_generated/api';
 import type { PageServerLoad } from './$types';
 import type { Id } from '$convex/_generated/dataModel';
 
-export const load: PageServerLoad = async ({ cookies, params }) => {
-	const client = createServerConvexClient(cookies);
+export const load: PageServerLoad = async ({ locals, params }) => {
+	const client = createServerConvexClient(locals);
 	if (!client) return { preloaded: {}, boardId: params.id };
 
 	try {
