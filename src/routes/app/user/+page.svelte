@@ -1,6 +1,12 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import {
 		getTimezoneList,
 		isValidTimezone,
@@ -17,9 +23,8 @@
 	const user = useQuery(api.users.currentUser, {}, () => ({
 		initialData: data.preloaded?.user
 	}));
-	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.preloaded?.settings
-	}));
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 
 	// ── Profile state ──────────────────────────────────────────────
 	let editingName = $state(false);
@@ -415,7 +420,7 @@
 				</div>
 				<span class="font-mono text-xs text-fg-muted">
 					{autoLinkOptions.find(
-						(o) => o.value === userSettings.data.autoLinkMode
+						(o) => o.value === userSettings.data?.autoLinkMode
 					)?.desc ?? ''}
 				</span>
 			</div>

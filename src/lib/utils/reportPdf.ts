@@ -26,12 +26,22 @@ export interface ReportDayGroup {
 	sessions: ReportSession[];
 }
 
+export interface ReportNote {
+	startDate: string; // YYYY-MM-DD
+	endDate: string; // YYYY-MM-DD
+	title?: string;
+	content: string;
+	tags: { name: string; color?: string; type?: string }[];
+	source?: string;
+}
+
 export interface ReportData {
 	userName: string;
 	startDate: string; // YYYY-MM-DD
 	endDate: string; // YYYY-MM-DD
 	timezone: string;
 	groups: ReportDayGroup[];
+	notes?: ReportNote[];
 	totalMs: number;
 	totalSessions: number;
 	theme?: InvoiceTheme;
@@ -131,9 +141,12 @@ export function generateReportPdf(data: ReportData): jsPDF {
 	y += LINE_HEIGHT;
 
 	// Summary line
+	const notesCount = data.notes?.length ?? 0;
+	const notesSummary =
+		notesCount > 0 ? ` | ${notesCount} note${notesCount !== 1 ? 's' : ''}` : '';
 	doc.setTextColor(...c.green);
 	doc.text(
-		`${data.totalSessions} session${data.totalSessions !== 1 ? 's' : ''} | ${formatDuration(data.totalMs)} total`,
+		`${data.totalSessions} session${data.totalSessions !== 1 ? 's' : ''} | ${formatDuration(data.totalMs)} total${notesSummary}`,
 		MARGIN,
 		y
 	);
@@ -144,6 +157,82 @@ export function generateReportPdf(data: ReportData): jsPDF {
 	doc.setLineWidth(0.2);
 	doc.line(MARGIN, y, MARGIN + CONTENT_WIDTH, y);
 	y += SECTION_GAP * 2;
+
+	// ── Shipped / Agent Notes ──
+	if (data.notes && data.notes.length > 0) {
+		y = checkPageBreak(doc, y, LINE_HEIGHT * 4, c);
+		doc.setFontSize(10);
+		doc.setTextColor(...c.primary);
+		doc.text('SHIPPED / NOTES', MARGIN, y);
+		y += LINE_HEIGHT + 1;
+
+		for (const note of data.notes) {
+			y = checkPageBreak(doc, y, LINE_HEIGHT * 3, c);
+
+			// Optional note title
+			if (note.title) {
+				doc.setFontSize(9);
+				doc.setTextColor(...c.fg);
+				const titleLines = doc.splitTextToSize(note.title, CONTENT_WIDTH - 4);
+				for (const line of titleLines) {
+					y = checkPageBreak(doc, y, LINE_HEIGHT, c);
+					doc.text(line, MARGIN + 2, y);
+					y += LINE_HEIGHT;
+				}
+			}
+
+			// Period + tags + source metadata line
+			const periodStr =
+				note.startDate === note.endDate
+					? note.startDate
+					: `${note.startDate} -- ${note.endDate}`;
+			const metaParts = [periodStr];
+			if (note.tags.length > 0) {
+				metaParts.push(note.tags.map((t) => `+${t.name}`).join(' '));
+			}
+			if (note.source) {
+				metaParts.push(`[${note.source}]`);
+			}
+			doc.setFontSize(7);
+			doc.setTextColor(...c.muted);
+			const metaLines = doc.splitTextToSize(
+				metaParts.join('  '),
+				CONTENT_WIDTH - 4
+			);
+			for (const line of metaLines) {
+				y = checkPageBreak(doc, y, LINE_HEIGHT, c);
+				doc.text(line, MARGIN + 2, y);
+				y += LINE_HEIGHT - 0.5;
+			}
+
+			// Note body (preserve explicit newlines and wrap long lines)
+			doc.setFontSize(8);
+			doc.setTextColor(...c.fg);
+			const paragraphs = note.content.split(/\r?\n/);
+			for (const paragraph of paragraphs) {
+				if (paragraph.trim().length === 0) {
+					y += LINE_HEIGHT * 0.5;
+					continue;
+				}
+				const wrapped = doc.splitTextToSize(paragraph, CONTENT_WIDTH - 6);
+				for (const line of wrapped) {
+					y = checkPageBreak(doc, y, LINE_HEIGHT, c);
+					doc.text(line, MARGIN + 4, y);
+					y += LINE_HEIGHT;
+				}
+			}
+
+			y += SECTION_GAP;
+		}
+
+		if (data.groups.length > 0) {
+			y = checkPageBreak(doc, y, LINE_HEIGHT * 2, c);
+			doc.setDrawColor(...c.muted);
+			doc.setLineWidth(0.2);
+			doc.line(MARGIN, y, MARGIN + CONTENT_WIDTH, y);
+			y += SECTION_GAP * 2;
+		}
+	}
 
 	// ── Day groups ──
 	for (const group of data.groups) {

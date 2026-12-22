@@ -10,24 +10,37 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	try {
 		const boardId = params.id as Id<'boards'>;
 
-		// Core queries: board and tags are required for the page
-		const [board, tags] = await Promise.all([
+		// Run all 5 queries in a single parallel batch
+		const [
+			boardResult,
+			tagsResult,
+			tasksResult,
+			commentsResult,
+			messagesResult
+		] = await Promise.allSettled([
 			client.query(api.boards.get, { id: boardId }),
-			client.query(api.tags.list)
+			client.query(api.tags.list),
+			client.query(api.boards.getTasks, { id: boardId }),
+			client.query(api.boards.getComments, { boardId }),
+			client.query(api.boards.getMessages, { boardId })
 		]);
 
-		// Ancillary queries: failures shouldn't block the page
-		const [tasksResult, commentsResult, messagesResult] =
-			await Promise.allSettled([
-				client.query(api.boards.getTasks, { id: boardId }),
-				client.query(api.boards.getComments, { boardId }),
-				client.query(api.boards.getMessages, { boardId })
-			]);
+		// Core queries: board and tags are required for the page
+		if (boardResult.status === 'rejected' || tagsResult.status === 'rejected') {
+			const err =
+				boardResult.status === 'rejected'
+					? boardResult.reason
+					: tagsResult.status === 'rejected'
+						? tagsResult.reason
+						: undefined;
+			console.error('Board preload failed:', err);
+			return { preloaded: {}, boardId: params.id };
+		}
 
 		return {
 			preloaded: {
-				board,
-				tags,
+				board: boardResult.value,
+				tags: tagsResult.value,
 				tasks: tasksResult.status === 'fulfilled' ? tasksResult.value : [],
 				comments:
 					commentsResult.status === 'fulfilled' ? commentsResult.value : [],

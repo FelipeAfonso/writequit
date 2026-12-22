@@ -41,12 +41,14 @@ async function buildTagMap(
 	ctx: QueryCtx,
 	tasks: Doc<'tasks'>[]
 ): Promise<TagMap> {
-	const allTagIds: Id<'tags'>[] = tasks.flatMap((t) => t.tagIds);
-	const tagIdSet = new Set(allTagIds);
+	const uniqueTagIds = [...new Set(tasks.flatMap((t) => t.tagIds))];
+	const tags = await Promise.all(uniqueTagIds.map((id) => ctx.db.get(id)));
 	const tagMap: TagMap = new Map();
-	for (const tagId of tagIdSet) {
-		const tag = await ctx.db.get(tagId);
-		if (tag?.name) tagMap.set(tagId, { name: tag.name, type: tag.type });
+	for (let i = 0; i < uniqueTagIds.length; i++) {
+		const tag = tags[i];
+		if (tag?.name) {
+			tagMap.set(uniqueTagIds[i], { name: tag.name, type: tag.type });
+		}
 	}
 	return tagMap;
 }
@@ -65,6 +67,8 @@ async function sortTasksByPriority(
  * IDs, ISO due date. `rawContent` is only included where noted.
  */
 function serializeTask(task: Doc<'tasks'>, tagMap: TagMap) {
+	const commentCount = task.boardCommentCount ?? 0;
+	const seenCount = task.boardCommentSeenCount ?? 0;
 	return {
 		id: task._id,
 		title: task.title,
@@ -74,6 +78,8 @@ function serializeTask(task: Doc<'tasks'>, tagMap: TagMap) {
 		tags: task.tagIds
 			.map((id) => tagMap.get(id)?.name)
 			.filter((name): name is string => name !== undefined),
+		boardCommentCount: commentCount,
+		unseenCommentCount: Math.max(0, commentCount - seenCount),
 		createdAt: task.createdAt,
 		updatedAt: task.updatedAt,
 		completedAt: task.completedAt ?? null
@@ -235,6 +241,20 @@ export async function setStatusCore(
 	if (status === 'active' || status === 'done') {
 		await autoLinkTask(ctx, userId, id, existing.tagIds);
 	}
+}
+
+/** Delete a task permanently after checking ownership. */
+export async function removeTaskCore(
+	ctx: MutationCtx,
+	userId: Id<'users'>,
+	id: Id<'tasks'>
+): Promise<void> {
+	const existing = await ctx.db.get(id);
+	if (existing === null || existing.userId !== userId) {
+		throw new Error('Task not found');
+	}
+
+	await ctx.db.delete(id);
 }
 
 // ── Queries ────────────────────────────────────────────────────────
@@ -425,13 +445,7 @@ export const remove = mutation({
 	args: { id: v.id('tasks') },
 	handler: async (ctx, args) => {
 		const user = await getCurrentUserOrThrow(ctx);
-
-		const existing = await ctx.db.get(args.id);
-		if (existing === null || existing.userId !== user._id) {
-			throw new Error('Task not found');
-		}
-
-		await ctx.db.delete(args.id);
+		await removeTaskCore(ctx, user._id, args.id);
 	}
 });
 
@@ -443,11 +457,40 @@ export const listForUser = internalQuery({
 	args: {
 		userId: v.id('users'),
 		status: v.optional(statusValidator),
+		tag: v.optional(v.string()),
+		completedAfter: v.optional(v.number()),
+		completedBefore: v.optional(v.number()),
 		limit: v.optional(v.number())
 	},
 	handler: async (ctx, args) => {
 		const limit = Math.min(Math.max(args.limit ?? 25, 1), 100);
-		const tasks = await listTasksCore(ctx, args.userId, args.status);
+		let tasks = await listTasksCore(ctx, args.userId, args.status);
+
+		if (args.tag !== undefined) {
+			const normalized = args.tag.toLowerCase().trim();
+			const tagDoc = await ctx.db
+				.query('tags')
+				.withIndex('by_name_userId', (q) =>
+					q.eq('name', normalized).eq('userId', args.userId)
+				)
+				.unique();
+			if (tagDoc === null) return [];
+			tasks = tasks.filter((t) => t.tagIds.includes(tagDoc._id));
+		}
+
+		if (args.completedAfter !== undefined) {
+			tasks = tasks.filter(
+				(t) =>
+					t.completedAt !== undefined && t.completedAt >= args.completedAfter!
+			);
+		}
+		if (args.completedBefore !== undefined) {
+			tasks = tasks.filter(
+				(t) =>
+					t.completedAt !== undefined && t.completedAt <= args.completedBefore!
+			);
+		}
+
 		const sorted = await sortTasksByPriority(ctx, tasks);
 		return await serializeTasks(ctx, sorted.slice(0, limit));
 	}
@@ -522,5 +565,16 @@ export const setStatusForUser = internalMutation({
 		if (task === null) throw new Error('Task not found');
 
 		return (await serializeTasks(ctx, [task]))[0];
+	}
+});
+
+export const removeForUser = internalMutation({
+	args: {
+		userId: v.id('users'),
+		id: v.id('tasks')
+	},
+	handler: async (ctx, args) => {
+		await removeTaskCore(ctx, args.userId, args.id);
+		return { deleted: true, id: args.id };
 	}
 });

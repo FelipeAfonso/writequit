@@ -1,5 +1,28 @@
+<script module lang="ts">
+	type VimModule = typeof import('@replit/codemirror-vim');
+
+	let vimModulePromise: Promise<VimModule> | null = null;
+	let loadedVimModule: VimModule | null = null;
+	let vimEscapeDefined = false;
+
+	function loadVimModule(): Promise<VimModule> {
+		if (!vimModulePromise) {
+			vimModulePromise = import('@replit/codemirror-vim')
+				.then((mod) => {
+					loadedVimModule = mod;
+					return mod;
+				})
+				.catch((err) => {
+					vimModulePromise = null;
+					throw err;
+				});
+		}
+		return vimModulePromise;
+	}
+</script>
+
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, getContext } from 'svelte';
 	import {
 		EditorView,
 		drawSelection,
@@ -12,13 +35,11 @@
 	import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 	import { searchKeymap } from '@codemirror/search';
 	import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
-	import { vim, getCM, Vim } from '@replit/codemirror-vim';
 	import { tokyoNight } from '$lib/components/ui/codemirror-theme';
 	import {
 		tagCompletionSource,
 		type TagOption
 	} from '$lib/components/tasks/tagCompletion';
-	import { getContext } from 'svelte';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
 	import { parseTask } from '$lib/parser';
 	import type { ParsedTask } from '$lib/parser';
@@ -65,20 +86,18 @@
 	// Compartment for dynamically toggling vim mode
 	const vimCompartment = new Compartment();
 
-	// Track last-configured viMode to avoid redundant reconfiguration
-	// (which would reset vim's internal state, e.g. INSERT -> NORMAL)
-	let lastConfiguredViMode: boolean | undefined;
-
-	// Compartment for autocomplete (reconfigured when tags list changes)
-	const autocompleteCompartment = new Compartment();
+	// Track whether vim is currently mounted into the editor compartment
+	// (avoids redundant reconfiguration that would reset INSERT -> NORMAL)
+	let vimActive = $state(false);
+	let destroyed = false;
 
 	/**
 	 * Patch the vim adapter's `openDialog` so that pressing `:` in
 	 * normal mode opens our command palette instead of vim's built-in
 	 * command line.  Search (`/` and `?`) is left intact.
 	 */
-	function patchVimDialog(editorView: EditorView) {
-		const cm = getCM(editorView);
+	function patchVimDialog(editorView: EditorView, vimMod: VimModule) {
+		const cm = vimMod.getCM(editorView);
 		if (!cm) return;
 
 		const origOpenDialog = cm.openDialog.bind(cm);
@@ -105,8 +124,8 @@
 	}
 
 	/** Read the current vim mode from the adapter state. */
-	function readVimMode(editorView: EditorView): string {
-		const cm = getCM(editorView);
+	function readVimMode(editorView: EditorView, vimMod: VimModule): string {
+		const cm = vimMod.getCM(editorView);
 		const vs = cm?.state?.vim;
 		if (!vs) return 'NORMAL';
 		if (vs.insertMode) return 'INSERT';
@@ -123,37 +142,39 @@
 	 * Vim API directly instead of a capture-phase DOM listener so
 	 * there are no timing issues with compartment reconfigures.
 	 */
-	let vimEscapeRegistered = false;
-	function registerVimEscape() {
-		if (!vimEscapeRegistered) {
-			Vim.defineEx('blurEditor', 'blurEditor', (cm: unknown) => {
+	function registerVimEscape(vimMod: VimModule) {
+		if (!vimEscapeDefined) {
+			vimMod.Vim.defineEx('blurEditor', 'blurEditor', (cm: unknown) => {
 				const adapter = cm as { cm6: EditorView };
 				adapter.cm6.contentDOM.blur();
 			});
-			vimEscapeRegistered = true;
+			vimEscapeDefined = true;
 		}
-		Vim.map('<Esc>', ':blurEditor<CR>', 'normal');
+		vimMod.Vim.map('<Esc>', ':blurEditor<CR>', 'normal');
 	}
 
-	function unregisterVimEscape() {
+	function unregisterVimEscape(vimMod: VimModule | null = loadedVimModule) {
+		if (!vimMod) return;
 		try {
-			Vim.unmap('<Esc>', 'normal');
+			vimMod.Vim.unmap('<Esc>', 'normal');
 		} catch {
 			// Ignore if not mapped
 		}
 	}
 
 	/** Programmatically enter vim insert mode. */
-	function enterInsertMode(editorView: EditorView) {
-		const cm = getCM(editorView);
-		if (cm) Vim.handleKey(cm, 'i', 'mapping');
+	function enterInsertMode(editorView: EditorView, vimMod: VimModule) {
+		const cm = vimMod.getCM(editorView);
+		if (cm) vimMod.Vim.handleKey(cm, 'i', 'mapping');
 	}
 
 	/** Focus the editor (enters insert mode when vim is active). */
 	export function focus(): void {
 		if (!view) return;
 		view.focus();
-		if (viMode) enterInsertMode(view);
+		if (viMode && vimActive && loadedVimModule) {
+			enterInsertMode(view, loadedVimModule);
+		}
 	}
 
 	/** Get the current editor content. */
@@ -232,8 +253,8 @@
 				}
 			}
 			// Track vim mode changes on every update
-			if (viMode) {
-				vimModeLabel = readVimMode(update.view);
+			if (viMode && vimActive && loadedVimModule) {
+				vimModeLabel = readVimMode(update.view, loadedVimModule);
 			}
 		});
 
@@ -257,12 +278,14 @@
 			}
 		});
 
+		const initialVimMod = viMode ? loadedVimModule : null;
+
 		const state = EditorState.create({
 			doc: initialContent,
 			extensions: [
-				vimCompartment.of(viMode ? vim() : []),
+				vimCompartment.of(initialVimMod ? initialVimMod.vim() : []),
 				submitKeymap,
-				escapeCompartment.of(viMode ? [] : makeEscapeKeymap()),
+				escapeCompartment.of(initialVimMod ? [] : makeEscapeKeymap()),
 				keymap.of([
 					...completionKeymap,
 					...defaultKeymap,
@@ -270,12 +293,10 @@
 					...searchKeymap
 				]),
 				history(),
-				autocompleteCompartment.of(
-					autocompletion({
-						activateOnTyping: true,
-						override: [tagCompletionSource(() => tags)]
-					})
-				),
+				autocompletion({
+					activateOnTyping: true,
+					override: [tagCompletionSource(() => tags)]
+				}),
 				markdown({ codeLanguages: languages }),
 				drawSelection(),
 				tokyoNight,
@@ -291,22 +312,15 @@
 			parent: editorContainer
 		});
 
-		// Record what viMode we configured at mount time
-		lastConfiguredViMode = viMode;
-
-		// Patch vim's command-line dialog when vim is initially enabled
-		if (viMode) {
-			patchVimDialog(view);
-		}
-
-		// Map Escape in vim normal mode to blur the editor
-		if (viMode) {
-			registerVimEscape();
+		if (initialVimMod) {
+			vimActive = true;
+			patchVimDialog(view, initialVimMod);
+			registerVimEscape(initialVimMod);
 		}
 
 		if (autofocus) {
 			view.focus();
-			if (viMode) enterInsertMode(view);
+			if (initialVimMod) enterInsertMode(view, initialVimMod);
 		}
 
 		// Parse initial content if present
@@ -315,52 +329,64 @@
 		}
 
 		return () => {
-			if (viMode) unregisterVimEscape();
+			destroyed = true;
+			if (vimActive) unregisterVimEscape();
+			vimActive = false;
 			view?.destroy();
 		};
 	});
 
-	// React to viMode prop changes and reconfigure the compartments.
-	// Skip when viMode hasn't actually changed (avoids resetting vim
-	// internal state like INSERT mode on mount).
+	// React to viMode prop changes and lazy-load @replit/codemirror-vim only
+	// when enabled. Skip when vimActive already matches viMode (avoids resetting
+	// vim internal state like INSERT mode on mount).
 	$effect(() => {
-		if (!view) return;
-		if (viMode === lastConfiguredViMode) return;
-		lastConfiguredViMode = viMode;
+		const currentView = view;
+		const enableVim = viMode;
+		if (!currentView) return;
 
-		view.dispatch({
-			effects: [
-				vimCompartment.reconfigure(viMode ? vim() : []),
-				escapeCompartment.reconfigure(viMode ? [] : makeEscapeKeymap())
-			]
-		});
-		// Re-patch the dialog override and escape mapping after vim is (re)enabled
-		if (viMode) {
-			patchVimDialog(view);
-			registerVimEscape();
-			// If the editor is focused, re-enter insert mode since
-			// reconfigure created a fresh vim instance in NORMAL mode
-			if (view.hasFocus) {
-				enterInsertMode(view);
-			}
-		} else {
-			unregisterVimEscape();
-		}
-	});
+		if (enableVim) {
+			if (vimActive) return;
 
-	// Reconfigure autocomplete when the tags list changes
-	$effect(() => {
-		if (!view) return;
-		// Access `tags` so Svelte tracks the dependency
-		const currentTags = tags;
-		view.dispatch({
-			effects: autocompleteCompartment.reconfigure(
-				autocompletion({
-					activateOnTyping: true,
-					override: [tagCompletionSource(() => currentTags)]
+			let cancelled = false;
+			loadVimModule()
+				.then((vimMod) => {
+					if (cancelled || destroyed || view !== currentView || vimActive) {
+						return;
+					}
+
+					currentView.dispatch({
+						effects: [
+							vimCompartment.reconfigure(vimMod.vim()),
+							escapeCompartment.reconfigure([])
+						]
+					});
+					vimActive = true;
+					patchVimDialog(currentView, vimMod);
+					registerVimEscape(vimMod);
+					// If the editor is focused, enter insert mode since
+					// reconfigure created a fresh vim instance in NORMAL mode
+					if (currentView.hasFocus) {
+						enterInsertMode(currentView, vimMod);
+					}
+					vimModeLabel = readVimMode(currentView, vimMod);
 				})
-			)
-		});
+				.catch((err) => {
+					console.error('Failed to load vim mode:', err);
+				});
+
+			return () => {
+				cancelled = true;
+			};
+		} else if (vimActive) {
+			currentView.dispatch({
+				effects: [
+					vimCompartment.reconfigure([]),
+					escapeCompartment.reconfigure(makeEscapeKeymap())
+				]
+			});
+			unregisterVimEscape();
+			vimActive = false;
+		}
 	});
 </script>
 
@@ -372,7 +398,7 @@
 	></div>
 
 	<!-- Vim status line -->
-	{#if viMode}
+	{#if viMode && vimActive}
 		<div
 			class="-mt-2 flex items-center justify-between border-x border-b border-border bg-surface-1 px-2 py-0.5"
 		>

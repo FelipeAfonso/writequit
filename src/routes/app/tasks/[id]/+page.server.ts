@@ -7,17 +7,16 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	if (!client) return { preloaded: {} };
 
 	try {
-		const [task, tags, settings, boardComments] = await Promise.all([
+		const [task, tags, boardComments] = await Promise.all([
 			client.query(api.tasks.get, { id: params.id as never }),
 			client.query(api.tags.list),
-			client.query(api.users.getSettings),
 			client.query(api.boards.getCommentsByTask, {
 				taskId: params.id as never
 			})
 		]);
 
 		return {
-			preloaded: { task, tags, settings, boardComments }
+			preloaded: { task, tags, boardComments }
 		};
 	} catch {
 		return { preloaded: {} };

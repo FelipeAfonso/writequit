@@ -1,42 +1,43 @@
 /**
  * Server-side WorkOS session management.
  *
- * The session lives in a sealed (encrypted) httpOnly cookie containing the
- * WorkOS access + refresh tokens. hooks.server.ts resolves it on every
- * request into `locals.auth`, transparently refreshing the access token
- * when it expires.
+ * The session is a sealed (encrypted) httpOnly cookie holding the WorkOS
+ * access and refresh tokens. hooks.server.ts resolves it on every request and
+ * refreshes the access token when it expires.
+ *
+ * One rule matters here: the cookie is deleted only when WorkOS says the
+ * session is over. Every other failure leaves it alone, because deleting it
+ * forces a new login.
  */
 import { WorkOS } from '@workos-inc/node';
+import { dev } from '$app/environment';
 import { WORKOS_API_KEY, WORKOS_COOKIE_PASSWORD } from '$env/static/private';
 import { PUBLIC_WORKOS_CLIENT_ID } from '$env/static/public';
-import { dev } from '$app/environment';
+import type { Cookies } from '@sveltejs/kit';
 import type { User } from '@workos-inc/node';
 
-export const SESSION_COOKIE_NAME = 'wq_session';
+const SESSION_COOKIE = 'wq_session';
 
-export const sessionCookieOptions = {
+const SESSION_COOKIE_OPTIONS = {
 	path: '/',
 	httpOnly: true,
 	sameSite: 'lax',
 	// Allow the cookie over plain http during local dev
 	secure: !dev,
-	maxAge: 60 * 60 * 24 * 30 // 30 days; actual session length is capped by WorkOS
+	// The longest lifetime browsers accept. WorkOS decides when a session
+	// ends (dashboard: Applications > Sessions), so the cookie must not be
+	// the thing that expires first.
+	maxAge: 60 * 60 * 24 * 400
 } as const;
 
-// Short-lived cookie correlating the OAuth callback with a login flow
-// this browser actually started (login-CSRF protection).
-export const OAUTH_STATE_COOKIE_NAME = 'wq_oauth_state';
-
-export const oauthStateCookieOptions = {
-	path: '/',
-	httpOnly: true,
-	sameSite: 'lax',
-	secure: !dev,
-	maxAge: 60 * 10
-} as const;
+/** Refresh when the access token has less than this left. */
+const MIN_TOKEN_SECONDS = 30;
 
 export const workos = new WorkOS(WORKOS_API_KEY, {
-	clientId: PUBLIC_WORKOS_CLIENT_ID
+	clientId: PUBLIC_WORKOS_CLIENT_ID,
+	// Fail fast instead of holding a page render. The browser retries.
+	timeout: 10_000,
+	maxRetries: 0
 });
 
 export interface AuthSession {
@@ -45,126 +46,153 @@ export interface AuthSession {
 	sessionId: string;
 }
 
-export interface ResolvedSession {
-	auth: AuthSession | null;
-	/** New sealed cookie value to set (the session was refreshed). */
-	sealedSession?: string;
-	/** The session is definitively dead — delete the cookie. */
-	clearCookie?: boolean;
-}
+export type SessionResult =
+	/** Usable. `sealedSession` is set when the tokens were refreshed. */
+	| { status: 'active'; auth: AuthSession; sealedSession?: string }
+	/** Couldn't tell right now (network, 5xx, rate limit). Try again later. */
+	| { status: 'unavailable' }
+	/** WorkOS ended the session, or the cookie is unreadable. */
+	| { status: 'ended' };
 
 /** Seconds until the access token JWT expires (0 if expired/unparseable). */
-export function accessTokenSecondsRemaining(accessToken: string): number {
+function secondsRemaining(accessToken: string): number {
 	try {
 		const payload = JSON.parse(
-			Buffer.from(accessToken.split('.')[1], 'base64').toString()
+			Buffer.from(accessToken.split('.')[1], 'base64url').toString()
 		);
-		if (typeof payload.exp === 'number') {
-			return Math.max(0, payload.exp - Math.floor(Date.now() / 1000));
-		}
+		return Math.max(0, payload.exp - Math.floor(Date.now() / 1000)) || 0;
 	} catch {
-		// fall through
+		return 0;
 	}
-	return 0;
 }
 
-/**
- * Resolve a sealed session cookie into an authenticated session,
- * refreshing the access token if it has expired (or nearly has, so
- * downstream SSR queries don't race the expiry).
- */
-export async function resolveSession(
-	sessionData: string
-): Promise<ResolvedSession> {
-	const session = workos.userManagement.loadSealedSession({
+function loadSession(sessionData: string) {
+	return workos.userManagement.loadSealedSession({
 		sessionData,
 		cookiePassword: WORKOS_COOKIE_PASSWORD
 	});
-
-	let result: Awaited<ReturnType<typeof session.authenticate>>;
-	try {
-		result = await session.authenticate();
-	} catch (err) {
-		// Undecryptable cookie (e.g. rotated WORKOS_COOKIE_PASSWORD)
-		console.error('Failed to unseal session cookie:', err);
-		return { auth: null, clearCookie: true };
-	}
-
-	if (result.authenticated) {
-		if (accessTokenSecondsRemaining(result.accessToken) >= 30) {
-			return {
-				auth: {
-					user: result.user,
-					accessToken: result.accessToken,
-					sessionId: result.sessionId
-				}
-			};
-		}
-		// Token is about to expire — refresh proactively.
-		return refreshSession(sessionData);
-	}
-
-	if (result.reason === 'invalid_jwt') {
-		// Access token expired — refresh using the refresh token.
-		return refreshSession(sessionData);
-	}
-
-	// invalid_session_cookie / no_session_cookie_provided: cookie is garbage.
-	return { auth: null, clearCookie: true };
 }
 
-// Dedupe concurrent refreshes of the same sealed session within this
-// instance. WorkOS refresh tokens are single-use, so two parallel
-// refresh() calls with the same token would invalidate the session.
-const inFlightRefreshes = new Map<string, Promise<ResolvedSession>>();
+/** Resolve a sealed cookie, refreshing the access token if it ran out. */
+export async function resolveSession(
+	sessionData: string
+): Promise<SessionResult> {
+	try {
+		const result = await loadSession(sessionData).authenticate();
 
-export function refreshSession(sessionData: string): Promise<ResolvedSession> {
-	const existing = inFlightRefreshes.get(sessionData);
-	if (existing) return existing;
+		if (result.authenticated) {
+			const { user, accessToken, sessionId } = result;
+			if (secondsRemaining(accessToken) >= MIN_TOKEN_SECONDS) {
+				return { status: 'active', auth: { user, accessToken, sessionId } };
+			}
+		} else if (result.reason !== 'invalid_jwt') {
+			return { status: 'ended' };
+		}
+	} catch (err) {
+		// Unreadable cookies are reported as a result, not thrown. This is
+		// WorkOS's signing keys being unreachable.
+		console.error('Could not verify session:', err);
+		return { status: 'unavailable' };
+	}
 
-	const pending = doRefresh(sessionData).finally(() =>
-		inFlightRefreshes.delete(sessionData)
-	);
-	inFlightRefreshes.set(sessionData, pending);
+	return refreshSession(sessionData);
+}
+
+// Share one refresh between concurrent requests for the same session. This
+// only saves API calls: WorkOS doesn't rotate refresh tokens for clients that
+// authenticate with a secret, so parallel refreshes elsewhere are harmless.
+const inFlightRefreshes = new Map<string, Promise<SessionResult>>();
+
+export function refreshSession(sessionData: string): Promise<SessionResult> {
+	let pending = inFlightRefreshes.get(sessionData);
+	if (!pending) {
+		pending = doRefresh(sessionData).finally(() =>
+			inFlightRefreshes.delete(sessionData)
+		);
+		inFlightRefreshes.set(sessionData, pending);
+	}
 	return pending;
 }
 
-async function doRefresh(sessionData: string): Promise<ResolvedSession> {
-	const session = workos.userManagement.loadSealedSession({
-		sessionData,
-		cookiePassword: WORKOS_COOKIE_PASSWORD
-	});
-
-	let result: Awaited<ReturnType<typeof session.refresh>>;
+async function doRefresh(sessionData: string): Promise<SessionResult> {
 	try {
-		result = await session.refresh();
+		const result = await loadSession(sessionData).refresh();
+
+		if (!result.authenticated) {
+			console.warn('Session refresh failed:', result.reason);
+			return { status: result.retryable ? 'unavailable' : 'ended' };
+		}
+
+		const { user, sessionId, sealedSession, session } = result;
+		if (!sealedSession || !session) return { status: 'unavailable' };
+		return {
+			status: 'active',
+			auth: { user, sessionId, accessToken: session.accessToken },
+			sealedSession
+		};
 	} catch (err) {
-		// The SDK only returns `authenticated: false` for terminal OAuth
-		// errors; anything thrown here is transient (network, 5xx, rate
-		// limit). Keep the cookie so a later request can retry — never
-		// destroy a session over a transient failure.
-		console.error('WorkOS session refresh failed (transient):', err);
-		return { auth: null };
+		console.error('Session refresh failed:', err);
+		return { status: 'unavailable' };
 	}
+}
 
-	if (!result.authenticated) {
-		// invalid_grant / mfa_enrollment / sso_required / invalid_session_cookie:
-		// the refresh token is dead, the user must sign in again.
-		console.warn('WorkOS session refresh rejected:', result.reason);
-		return { auth: null, clearCookie: true };
+// ── Cookies ────────────────────────────────────────────────────────
+
+export function getSessionCookie(cookies: Cookies): string | undefined {
+	return cookies.get(SESSION_COOKIE);
+}
+
+export function setSessionCookie(cookies: Cookies, sealedSession: string) {
+	cookies.set(SESSION_COOKIE, sealedSession, SESSION_COOKIE_OPTIONS);
+}
+
+export function deleteSessionCookie(cookies: Cookies) {
+	cookies.delete(SESSION_COOKIE, { path: '/' });
+}
+
+/** Record a session result in both the response cookie and `locals`. */
+export function applySession(
+	cookies: Cookies,
+	locals: App.Locals,
+	result: SessionResult
+) {
+	const active = result.status === 'active';
+	if (active && result.sealedSession) {
+		setSessionCookie(cookies, result.sealedSession);
+	} else if (result.status === 'ended') {
+		deleteSessionCookie(cookies);
 	}
+	locals.auth = active ? result.auth : null;
+	locals.hasSession = result.status !== 'ended';
+	locals.sessionRefreshed = active && result.sealedSession !== undefined;
+}
 
-	const accessToken = result.session?.accessToken;
-	if (!accessToken || !result.sealedSession) {
-		return { auth: null };
-	}
+// Ties an OAuth callback to a login this browser started (login CSRF). Each
+// attempt gets its own cookie, so two login tabs don't cancel each other.
 
-	return {
-		auth: {
-			user: result.user,
-			accessToken,
-			sessionId: result.sessionId
-		},
-		sealedSession: result.sealedSession
-	};
+const oauthStateCookie = (state: string) => `wq_oauth_${state}`;
+
+export function createOauthState(cookies: Cookies): string {
+	const state = crypto.randomUUID();
+	cookies.set(oauthStateCookie(state), '1', {
+		path: '/callback',
+		httpOnly: true,
+		sameSite: 'lax',
+		secure: !dev,
+		// Long enough to sign up and go verify an email address
+		maxAge: 60 * 60
+	});
+	return state;
+}
+
+/** Whether `state` came from this browser. Each state works once. */
+export function consumeOauthState(
+	cookies: Cookies,
+	state: string | null
+): boolean {
+	if (!state || !/^[\w-]+$/.test(state)) return false;
+	const name = oauthStateCookie(state);
+	if (cookies.get(name) === undefined) return false;
+	cookies.delete(name, { path: '/callback' });
+	return true;
 }

@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import favicon from '$lib/assets/favicon.svg';
+	import '$lib/styles/app-fonts.css';
 
 	const status = $derived(page.status);
 	const message = $derived(page.error?.message ?? 'unknown error');

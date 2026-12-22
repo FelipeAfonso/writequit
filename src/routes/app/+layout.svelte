@@ -7,43 +7,102 @@
 	import { api } from '$convex/_generated/api';
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { detectTimezone, TIMEZONE_CTX } from '$lib/utils/datetime';
+	import {
+		USER_SETTINGS_CTX,
+		ACTIVE_SESSION_CTX,
+		type LiveQueryState,
+		type UserSettings,
+		type ActiveSession
+	} from '$lib/utils/appContext';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
-	import { PRELOADED_ACTIVE_SESSION_CTX } from '$lib/utils/preload';
 	import StatusLine from '$lib/components/StatusLine.svelte';
 	import Tutorial from '$lib/components/Tutorial.svelte';
 	import AvatarMenu from '$lib/components/AvatarMenu.svelte';
+	import '$lib/styles/app-fonts.css';
 
 	let { data, children } = $props();
 
 	const auth = useAuthState();
-	const { signOut } = useAuthActions();
+	const { signOut, ensureInitialized } = useAuthActions();
 	const client = useConvexClient();
 
+	// Ensure Convex auth is attached synchronously before any child page
+	// subscribes, including after client-side navigation from `/`.
+	ensureInitialized();
+
 	// ── Admin check ─────────────────────────────────────────────────
-	const adminQuery = useQuery(api.admin.isAdmin, {});
+	const adminQuery = useQuery(api.admin.isAdmin, () =>
+		auth.isAuthenticated ? {} : 'skip'
+	);
 	let isAdminUser = $derived(adminQuery.data === true);
 
-	// ── Timezone ────────────────────────────────────────────────────
+	// ── Timezone & shared live layout queries ───────────────────────
 	const userSettings = useQuery(
 		api.users.getSettings,
 		() => (auth.isAuthenticated ? {} : 'skip'),
 		() => ({
-			initialData: data.preloaded?.settings
+			initialData: data.layoutPreloaded?.settings
 		})
+	);
+	let liveUserSettings = $derived(
+		userSettings.data !== undefined
+			? userSettings.data
+			: auth.isLoading || userSettings.isLoading
+				? data.layoutPreloaded?.settings
+				: undefined
 	);
 	const browserTz = detectTimezone();
 
 	// Use server-stored timezone if available, otherwise fall back to browser.
-	let timezone = $derived(userSettings.data?.timezone ?? browserTz);
+	let timezone = $derived(liveUserSettings?.timezone ?? browserTz);
 
 	// Provide timezone to all child components via Svelte context.
 	// We pass a getter function so consumers always read the latest value.
 	setContext(TIMEZONE_CTX, () => timezone);
 
-	// Provide preloaded active session to StatusBar via context.
-	// One-time SSR seed — intentionally captures initial value.
-	// svelte-ignore state_referenced_locally
-	setContext(PRELOADED_ACTIVE_SESSION_CTX, data.preloaded?.activeSession);
+	// Share the live userSettings subscription with child pages so they never
+	// seed forms or defaults from a stale one-time layout preload snapshot.
+	setContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX, {
+		get data() {
+			return liveUserSettings;
+		},
+		get isLoading() {
+			return (
+				liveUserSettings === undefined &&
+				(auth.isLoading || userSettings.isLoading)
+			);
+		}
+	});
+
+	// ── Active session ──────────────────────────────────────────────
+	const activeSession = useQuery(
+		api.sessions.active,
+		() => (auth.isAuthenticated ? {} : 'skip'),
+		() => ({
+			initialData: data.layoutPreloaded?.activeSession
+		})
+	);
+
+	let activeSessionData = $derived(
+		activeSession.data !== undefined
+			? activeSession.data
+			: auth.isLoading || activeSession.isLoading
+				? (data.layoutPreloaded?.activeSession ?? null)
+				: null
+	);
+
+	setContext<LiveQueryState<ActiveSession>>(ACTIVE_SESSION_CTX, {
+		get data() {
+			return activeSessionData;
+		},
+		get isLoading() {
+			return (
+				activeSession.data === undefined &&
+				data.layoutPreloaded?.activeSession === undefined &&
+				(auth.isLoading || activeSession.isLoading)
+			);
+		}
+	});
 
 	// Auto-detect and persist timezone on first visit (one-time)
 	let tzPersisted = false;
@@ -173,8 +232,10 @@
 				showTutorial = true;
 			},
 			linkTaskToSession: async (taskId: string) => {
-				// Find the active session first
-				const active = await client.query(api.sessions.active, {});
+				const active =
+					activeSession.data !== undefined
+						? activeSession.data
+						: await client.query(api.sessions.active, {});
 				if (!active) throw new Error('No timer is running');
 				await client.mutation(api.sessions.linkTask, {
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -259,11 +320,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-{#if auth.isLoading}
-	<div class="flex h-screen items-center justify-center">
-		<p class="animate-pulse font-mono text-sm text-fg-muted">loading...</p>
-	</div>
-{:else if auth.isAuthenticated}
+{#if auth.isAuthenticated || (auth.isLoading && data.hasAuth)}
 	<div class="flex h-screen flex-col">
 		<!-- Top bar -->
 		<header
@@ -1101,11 +1158,15 @@
 		</main>
 
 		<!-- Unified status line / command bar -->
-		<StatusLine />
+		<StatusLine activeSession={activeSessionData} />
 
 		<!-- Tutorial overlay (auto-shown for new users, or via :tutorial command) -->
 		{#if showTutorial}
 			<Tutorial oncomplete={completeTutorial} />
 		{/if}
+	</div>
+{:else if auth.isLoading}
+	<div class="flex h-screen items-center justify-center">
+		<p class="animate-pulse font-mono text-sm text-fg-muted">loading...</p>
 	</div>
 {/if}

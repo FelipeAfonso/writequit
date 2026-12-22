@@ -1,30 +1,37 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { useQuery, useConvexClient } from 'convex-svelte';
 	import { api } from '$convex/_generated/api';
+	import {
+		USER_SETTINGS_CTX,
+		type LiveQueryState,
+		type UserSettings
+	} from '$lib/utils/appContext';
 	import TagBadge from '$lib/components/tags/TagBadge.svelte';
 	import {
 		formatDate,
 		formatTime,
 		formatDuration,
 		formatDateHeader,
-		getLocalMidnight,
+		addDays,
+		getMonthStart,
 		getDateRangeBounds,
 		TIMEZONE_CTX,
 		type TimezoneGetter
 	} from '$lib/utils/datetime';
-	import {
-		downloadReportPdf,
-		type ReportDayGroup,
-		type ReportData
+	import { parseISODate } from '$lib/parser/dueDate';
+	import type {
+		ReportDayGroup,
+		ReportNote,
+		ReportData
 	} from '$lib/utils/reportPdf';
-	import {
-		downloadInvoicePdf,
-		type InvoiceData,
-		type InvoiceLineItem,
-		type InvoiceTheme
+	import type {
+		InvoiceData,
+		InvoiceLineItem,
+		InvoiceTheme
 	} from '$lib/utils/invoicePdf';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 
 	let { data } = $props();
 
@@ -35,12 +42,19 @@
 	// ── Tab state ─────────────────────────────────────────────────
 	let activeTab = $state<'sessions' | 'invoices'>('sessions');
 	let reportTheme = $state<InvoiceTheme>('dark');
+	let includeAgentNotes = $state(true);
 
 	// ── Date range state ───────────────────────────────────────────
-	let dateFrom = $state('');
-	let dateTo = $state('');
+	const initialTz = getTz();
+	const initialBounds = initialTz
+		? getDateRangeBounds('week', initialTz)
+		: null;
+	let dateFrom = $state(
+		initialBounds ? formatDate(initialBounds.startAfter, initialTz) : ''
+	);
+	let dateTo = $state(initialTz ? formatDate(Date.now(), initialTz) : '');
 
-	// Initialize to this week
+	// Initialize to this week if timezone wasn't ready at setup time
 	$effect(() => {
 		if (!dateFrom && timezone) {
 			const bounds = getDateRangeBounds('week', timezone);
@@ -53,25 +67,29 @@
 	let queryArgs = $derived.by(() => {
 		if (!dateFrom || !dateTo || !timezone) return undefined;
 
-		const startMs = getLocalMidnight(
-			new Date(dateFrom + 'T12:00:00Z').getTime(),
-			timezone
-		);
-		// End of the "to" day = midnight of next day
-		const endMs =
-			getLocalMidnight(new Date(dateTo + 'T12:00:00Z').getTime(), timezone) +
-			86_400_000;
+		const startMs = parseISODate(dateFrom, timezone);
+		const toMidnight = parseISODate(dateTo, timezone);
+		if (startMs === null || toMidnight === null) return undefined;
 
-		return { startAfter: startMs, startBefore: endMs };
+		// End of the "to" day = midnight of next day (DST-safe)
+		return {
+			startAfter: startMs,
+			startBefore: addDays(toMidnight, 1, timezone)
+		};
 	});
 
-	const sessions = useQuery(api.sessions.listWithTasks, () => queryArgs ?? {});
+	const sessions = useQuery(
+		api.sessions.listWithTasks,
+		() => queryArgs ?? 'skip'
+	);
+	const reportNotes = useQuery(api.sessions.listReportNotes, () =>
+		dateFrom && dateTo ? { startDate: dateFrom, endDate: dateTo } : 'skip'
+	);
 	const user = useQuery(api.users.currentUser, {}, () => ({
 		initialData: data.preloaded?.user
 	}));
-	const userSettings = useQuery(api.users.getSettings, {}, () => ({
-		initialData: data.preloaded?.settings
-	}));
+	const userSettings =
+		getContext<LiveQueryState<UserSettings>>(USER_SETTINGS_CTX);
 	const invoices = useQuery(api.invoices.list, {}, () => ({
 		initialData: data.preloaded?.invoices
 	}));
@@ -91,7 +109,7 @@
 		} else if (preset === 'lastWeek') {
 			const bounds = getDateRangeBounds('week', timezone);
 			const lastWeekEnd = bounds.startAfter - 1;
-			const lastWeekStart = bounds.startAfter - 7 * 86_400_000;
+			const lastWeekStart = addDays(bounds.startAfter, -7, timezone);
 			dateFrom = formatDate(lastWeekStart, timezone);
 			dateTo = formatDate(lastWeekEnd, timezone);
 		} else if (preset === 'thisMonth') {
@@ -101,12 +119,7 @@
 		} else if (preset === 'lastMonth') {
 			const bounds = getDateRangeBounds('month', timezone);
 			const lastMonthEnd = bounds.startAfter - 1;
-			// Go to start of previous month (use UTC to avoid mutation)
-			const tmp = new Date(lastMonthEnd);
-			const prevStart = getLocalMidnight(
-				Date.UTC(tmp.getUTCFullYear(), tmp.getUTCMonth(), 1),
-				timezone
-			);
+			const prevStart = getMonthStart(lastMonthEnd, timezone);
 			dateFrom = formatDate(prevStart, timezone);
 			dateTo = formatDate(lastMonthEnd, timezone);
 		}
@@ -159,40 +172,86 @@
 	let totalMs = $derived(grouped.reduce((acc, g) => acc + g.totalMs, 0));
 	let totalSessions = $derived(sessionList.length);
 
+	interface ReportNoteData {
+		_id: string;
+		startDate: string;
+		endDate: string;
+		title?: string;
+		content: string;
+		source?: string;
+		tags: { _id: string; name: string; color?: string; type?: string }[];
+		createdAt: number;
+		updatedAt: number;
+	}
+
+	let noteList = $derived((reportNotes.data ?? []) as ReportNoteData[]);
+	let canGenerateReport = $derived(
+		totalSessions > 0 || (includeAgentNotes && noteList.length > 0)
+	);
+
 	// ── Report generation ──────────────────────────────────────────
 
-	function handleGenerateReport() {
-		if (sessionList.length === 0) return;
+	let reportGenerating = $state(false);
+	let reportError = $state('');
 
-		const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
-			date: g.date,
-			label: g.label,
-			totalMs: g.totalMs,
-			sessions: g.sessions.map((s) => ({
-				startTime: s.startTime,
-				endTime: s.endTime,
-				description: s.description,
-				tags: s.tags.map((t) => ({
-					name: t.name,
-					color: t.color,
-					type: t.type
-				})),
-				tasks: s.tasks.map((t) => ({ title: t.title, status: t.status }))
-			}))
-		}));
+	async function handleGenerateReport() {
+		if (!canGenerateReport || reportGenerating) return;
+		reportGenerating = true;
+		reportError = '';
 
-		const data: ReportData = {
-			userName: user.data?.name ?? user.data?.email ?? 'Unknown',
-			startDate: dateFrom,
-			endDate: dateTo,
-			timezone,
-			groups: reportGroups,
-			totalMs,
-			totalSessions,
-			theme: reportTheme
-		};
+		try {
+			const reportGroups: ReportDayGroup[] = grouped.map((g) => ({
+				date: g.date,
+				label: g.label,
+				totalMs: g.totalMs,
+				sessions: g.sessions.map((s) => ({
+					startTime: s.startTime,
+					endTime: s.endTime,
+					description: s.description,
+					tags: s.tags.map((t) => ({
+						name: t.name,
+						color: t.color,
+						type: t.type
+					})),
+					tasks: s.tasks.map((t) => ({ title: t.title, status: t.status }))
+				}))
+			}));
 
-		downloadReportPdf(data);
+			const notesForPdf: ReportNote[] = includeAgentNotes
+				? noteList.map((n) => ({
+						startDate: n.startDate,
+						endDate: n.endDate,
+						title: n.title,
+						content: n.content,
+						source: n.source,
+						tags: n.tags.map((t) => ({
+							name: t.name,
+							color: t.color,
+							type: t.type
+						}))
+					}))
+				: [];
+
+			const reportData: ReportData = {
+				userName: user.data?.name ?? user.data?.email ?? 'Unknown',
+				startDate: dateFrom,
+				endDate: dateTo,
+				timezone,
+				groups: reportGroups,
+				notes: notesForPdf,
+				totalMs,
+				totalSessions,
+				theme: reportTheme
+			};
+
+			const { downloadReportPdf } = await import('$lib/utils/reportPdf');
+			downloadReportPdf(reportData);
+		} catch (err) {
+			reportError =
+				err instanceof Error ? err.message : 'failed to generate report PDF';
+		} finally {
+			reportGenerating = false;
+		}
 	}
 
 	// ── Invoice creation ───────────────────────────────────────────
@@ -304,13 +363,23 @@
 		return items;
 	});
 
-	// Merge session + custom items for submission
+	// Merge session + custom items for submission. When editing an existing
+	// invoice, session items come from the stored (editable) rows instead of
+	// being recomputed from the page's date range.
 	let allLineItems = $derived.by(() => {
-		const items: InvoiceLineItem[] = computedLineItems.map((item) => ({
-			label: item.label,
-			hours: item.hours,
-			amount: item.amount
-		}));
+		const items: InvoiceLineItem[] = editingInvoice
+			? editSessionItems
+					.filter((si) => si.label.trim())
+					.map((si) => ({
+						label: si.label.trim(),
+						hours: si.hours,
+						amount: Math.round(si.hours * invHourlyRate * 100) / 100
+					}))
+			: computedLineItems.map((item) => ({
+					label: item.label,
+					hours: item.hours,
+					amount: item.amount
+				}));
 
 		for (const ci of customLineItems) {
 			if (!ci.label.trim()) continue;
@@ -354,6 +423,10 @@
 		invoiceSaving = true;
 
 		try {
+			// Load the PDF module before saving so a chunk-load failure never
+			// leaves a saved invoice behind for a retry to duplicate.
+			const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
+
 			// Save invoice defaults to settings for next time
 			await client.mutation(api.users.updateSettings, {
 				invoiceFromAddress: invFromAddress || undefined,
@@ -367,7 +440,9 @@
 			const invoiceId = await client.mutation(api.invoices.create, {
 				invoiceNumber: invNumber.trim() || undefined,
 				startDate: queryArgs.startAfter,
-				endDate: queryArgs.startBefore,
+				// Store the inclusive end of the range (midnight of the "to"
+				// day) so the displayed period matches what the user picked
+				endDate: parseISODate(dateTo, timezone) ?? queryArgs.startBefore,
 				fromName: invFromName.trim(),
 				fromEmail: invFromEmail.trim(),
 				fromAddress: invFromAddress.trim() || undefined,
@@ -380,10 +455,7 @@
 				total: invoiceSubtotal,
 				paymentTerms: invPaymentTerms.trim() || undefined,
 				dueDate: invDueDate
-					? getLocalMidnight(
-							new Date(invDueDate + 'T12:00:00Z').getTime(),
-							timezone
-						)
+					? (parseISODate(invDueDate, timezone) ?? undefined)
 					: undefined,
 				notes: invNotes.trim() || undefined
 			});
@@ -393,6 +465,13 @@
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
 				id: invoiceId as any
 			});
+
+			showInvoiceForm = false;
+
+			// Reset form state for next time
+			invNumber = '';
+			invNumberPrefilled = false;
+			customLineItems = [];
 
 			if (created) {
 				// Generate and download PDF
@@ -419,16 +498,19 @@
 					theme: invTheme
 				};
 
-				downloadInvoicePdf(pdfData);
+				try {
+					downloadInvoicePdf(pdfData);
+					invoiceSuccess = `invoice created: ${created.invoiceNumber}`;
+				} catch (pdfErr) {
+					invoiceSuccess = `invoice saved: ${created.invoiceNumber}`;
+					invoiceError =
+						pdfErr instanceof Error
+							? `invoice saved, but PDF download failed: ${pdfErr.message}`
+							: 'invoice saved, but PDF download failed — use download below';
+				}
+			} else {
+				invoiceSuccess = 'invoice created: success';
 			}
-
-			invoiceSuccess = `invoice created: ${created?.invoiceNumber ?? 'success'}`;
-			showInvoiceForm = false;
-
-			// Reset form state for next time
-			invNumber = '';
-			invNumberPrefilled = false;
-			customLineItems = [];
 		} catch (err) {
 			invoiceError =
 				err instanceof Error ? err.message : 'failed to create invoice';
@@ -467,28 +549,41 @@
 		createdAt: number;
 	}
 
-	function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
-		const pdfData: InvoiceData = {
-			invoiceNumber: inv.invoiceNumber,
-			createdAt: formatDate(inv.createdAt, timezone),
-			startDate: formatDate(inv.startDate, timezone),
-			endDate: formatDate(inv.endDate, timezone),
-			fromName: inv.fromName,
-			fromEmail: inv.fromEmail,
-			fromAddress: inv.fromAddress,
-			clientName: inv.clientName,
-			clientAddress: inv.clientAddress,
-			hourlyRate: inv.hourlyRate,
-			currency: inv.currency,
-			lineItems: inv.lineItems,
-			subtotal: inv.subtotal,
-			total: inv.total,
-			paymentTerms: inv.paymentTerms,
-			dueDate: inv.dueDate ? formatDate(inv.dueDate, timezone) : undefined,
-			notes: inv.notes,
-			theme
-		};
-		downloadInvoicePdf(pdfData);
+	const downloadingInvoiceIds = new SvelteSet<string>();
+
+	async function redownloadInvoice(inv: InvoiceRecord, theme: InvoiceTheme) {
+		if (downloadingInvoiceIds.has(inv._id)) return;
+		downloadingInvoiceIds.add(inv._id);
+		invoiceError = '';
+		try {
+			const pdfData: InvoiceData = {
+				invoiceNumber: inv.invoiceNumber,
+				createdAt: formatDate(inv.createdAt, timezone),
+				startDate: formatDate(inv.startDate, timezone),
+				endDate: formatDate(inv.endDate, timezone),
+				fromName: inv.fromName,
+				fromEmail: inv.fromEmail,
+				fromAddress: inv.fromAddress,
+				clientName: inv.clientName,
+				clientAddress: inv.clientAddress,
+				hourlyRate: inv.hourlyRate,
+				currency: inv.currency,
+				lineItems: inv.lineItems,
+				subtotal: inv.subtotal,
+				total: inv.total,
+				paymentTerms: inv.paymentTerms,
+				dueDate: inv.dueDate ? formatDate(inv.dueDate, timezone) : undefined,
+				notes: inv.notes,
+				theme
+			};
+			const { downloadInvoicePdf } = await import('$lib/utils/invoicePdf');
+			downloadInvoicePdf(pdfData);
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to download invoice PDF';
+		} finally {
+			downloadingInvoiceIds.delete(inv._id);
+		}
 	}
 
 	// ── Follow-up invoice (pre-fill from existing) ────────────────
@@ -503,6 +598,10 @@
 	}
 
 	function prefillFromInvoice(inv: InvoiceRecord) {
+		// A follow-up is a new invoice — drop any in-progress edit state
+		editingInvoice = null;
+		editSessionItems = [];
+
 		invNumber = incrementInvoiceNumber(inv.invoiceNumber);
 		invNumberPrefilled = true;
 		invFromName = inv.fromName;
@@ -528,6 +627,151 @@
 		showInvoiceForm = true;
 		invoiceError = '';
 		invoiceSuccess = '';
+	}
+
+	// ── Invoice editing ────────────────────────────────────────────
+
+	interface EditSessionItem {
+		label: string;
+		hours: number;
+	}
+
+	let editingInvoice = $state<InvoiceRecord | null>(null);
+	let editSessionItems = $state<EditSessionItem[]>([]);
+	let showUpdateConfirm = $state(false);
+
+	function startEditInvoice(inv: InvoiceRecord) {
+		editingInvoice = inv;
+		invNumber = inv.invoiceNumber;
+		invNumberPrefilled = true;
+		invFromName = inv.fromName;
+		invFromEmail = inv.fromEmail;
+		invFromAddress = inv.fromAddress ?? '';
+		invClientName = inv.clientName;
+		invClientAddress = inv.clientAddress ?? '';
+		invHourlyRate = inv.hourlyRate;
+		invCurrency = inv.currency;
+		invPaymentTerms = inv.paymentTerms ?? '';
+		invDueDate = inv.dueDate ? formatDate(inv.dueDate, timezone) : '';
+		invNotes = inv.notes ?? '';
+
+		// Session items have `hours` set; custom items don't.
+		editSessionItems = inv.lineItems
+			.filter((li) => li.hours !== undefined)
+			.map((li) => ({ label: li.label, hours: li.hours ?? 0 }));
+		customLineItems = inv.lineItems
+			.filter((li) => li.hours === undefined)
+			.map((li) => ({
+				label: li.label,
+				quantity: li.quantity ?? 1,
+				unitPrice: li.unitPrice ?? li.amount
+			}));
+
+		showInvoiceForm = true;
+		invoiceError = '';
+		invoiceSuccess = '';
+	}
+
+	function stopEditInvoice() {
+		editingInvoice = null;
+		editSessionItems = [];
+		customLineItems = [];
+		invNumber = nextNumber.data ?? '';
+	}
+
+	function handleUpdateInvoice() {
+		invoiceError = '';
+		invoiceSuccess = '';
+
+		if (!invFromName.trim()) {
+			invoiceError = 'your name is required';
+			return;
+		}
+		if (!invClientName.trim()) {
+			invoiceError = 'client name is required';
+			return;
+		}
+		if (allLineItems.length === 0) {
+			invoiceError = 'no line items – add session or custom items';
+			return;
+		}
+
+		showUpdateConfirm = true;
+	}
+
+	async function confirmUpdateInvoice() {
+		showUpdateConfirm = false;
+		if (!editingInvoice) return;
+
+		invoiceSaving = true;
+		const invoiceNumber = invNumber.trim() || editingInvoice.invoiceNumber;
+
+		try {
+			await client.mutation(api.invoices.update, {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				id: editingInvoice._id as any,
+				invoiceNumber,
+				fromName: invFromName.trim(),
+				fromEmail: invFromEmail.trim(),
+				fromAddress: invFromAddress.trim() || undefined,
+				clientName: invClientName.trim(),
+				clientAddress: invClientAddress.trim() || undefined,
+				hourlyRate: invHourlyRate,
+				currency: invCurrency,
+				lineItems: allLineItems,
+				subtotal: invoiceSubtotal,
+				total: invoiceSubtotal,
+				paymentTerms: invPaymentTerms.trim() || undefined,
+				dueDate: invDueDate
+					? (parseISODate(invDueDate, timezone) ?? undefined)
+					: undefined,
+				notes: invNotes.trim() || undefined
+			});
+
+			invoiceSuccess = `invoice updated: ${invoiceNumber}`;
+			showInvoiceForm = false;
+			stopEditInvoice();
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to update invoice';
+		} finally {
+			invoiceSaving = false;
+		}
+	}
+
+	// ── Invoice deletion ───────────────────────────────────────────
+
+	let deleteTarget = $state<InvoiceRecord | null>(null);
+	let showDeleteConfirm = $state(false);
+
+	function handleDeleteInvoice(inv: InvoiceRecord) {
+		deleteTarget = inv;
+		showDeleteConfirm = true;
+	}
+
+	async function confirmDeleteInvoice() {
+		showDeleteConfirm = false;
+		if (!deleteTarget) return;
+
+		try {
+			await client.mutation(api.invoices.remove, {
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				id: deleteTarget._id as any
+			});
+
+			invoiceSuccess = `invoice deleted: ${deleteTarget.invoiceNumber}`;
+
+			// If the deleted invoice was open in the edit form, close it
+			if (editingInvoice?._id === deleteTarget._id) {
+				showInvoiceForm = false;
+				stopEditInvoice();
+			}
+		} catch (err) {
+			invoiceError =
+				err instanceof Error ? err.message : 'failed to delete invoice';
+		} finally {
+			deleteTarget = null;
+		}
 	}
 
 	// ── Per-invoice download theme state ───────────────────────────
@@ -682,6 +926,73 @@
 	<!-- SESSIONS TAB                                               -->
 	<!-- ═══════════════════════════════════════════════════════════ -->
 	{#if activeTab === 'sessions'}
+		{#if noteList.length > 0}
+			<!-- Agent report notes (read-only preview; managed via MCP) -->
+			<section class="flex flex-col gap-3">
+				<div
+					class="flex items-center justify-between border-b border-border pb-2"
+				>
+					<h2
+						class="flex items-baseline gap-2 font-mono text-sm font-bold text-fg-dark"
+					>
+						-- agent notes
+						<span class="text-xs font-normal text-fg-muted">
+							({noteList.length} &middot; mcp)
+						</span>
+					</h2>
+					<button
+						type="button"
+						class="cursor-pointer border px-2 py-1 font-mono text-xs transition-colors"
+						class:border-green={includeAgentNotes}
+						class:text-green={includeAgentNotes}
+						class:border-border={!includeAgentNotes}
+						class:text-fg-muted={!includeAgentNotes}
+						onclick={() => (includeAgentNotes = !includeAgentNotes)}
+					>
+						{includeAgentNotes ? '[x] include in pdf' : '[ ] include in pdf'}
+					</button>
+				</div>
+
+				<div class="flex flex-col gap-2" class:opacity-50={!includeAgentNotes}>
+					{#each noteList as note (note._id)}
+						<div
+							class="flex flex-col gap-1.5 border border-border bg-surface-1 px-3 py-2 font-mono text-sm"
+						>
+							<div class="flex flex-wrap items-baseline gap-2">
+								{#if note.title}
+									<span class="font-bold text-fg">{note.title}</span>
+								{/if}
+								<span class="text-xs text-fg-muted">
+									{note.startDate === note.endDate
+										? note.startDate
+										: `${note.startDate} -- ${note.endDate}`}
+								</span>
+								{#if note.source}
+									<span class="text-xs text-primary">[{note.source}]</span>
+								{/if}
+								{#if note.tags.length > 0}
+									<div class="ml-auto flex shrink-0 items-center gap-1">
+										{#each note.tags as tag (tag._id)}
+											<TagBadge
+												name={tag.name}
+												color={tag.color}
+												type={tag.type}
+											/>
+										{/each}
+									</div>
+								{/if}
+							</div>
+							<p
+								class="font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg-dark"
+							>
+								{note.content}
+							</p>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+
 		<!-- Session preview (grouped by day) -->
 		<section class="flex flex-col gap-3">
 			<div
@@ -731,13 +1042,17 @@
 					<button
 						type="button"
 						class="cursor-copy border border-primary px-3 py-1.5 font-mono text-xs text-primary transition-colors hover:bg-primary hover:text-bg-dark disabled:cursor-not-allowed disabled:opacity-50"
-						disabled={totalSessions === 0}
+						disabled={!canGenerateReport || reportGenerating}
 						onclick={handleGenerateReport}
 					>
-						:report
+						{reportGenerating ? 'generating...' : ':report'}
 					</button>
 				</div>
 			</div>
+
+			{#if reportError}
+				<p class="font-mono text-xs text-red">{reportError}</p>
+			{/if}
 
 			{#if sessions.isLoading}
 				<div class="py-4 text-center font-mono text-sm text-fg-muted">
@@ -844,7 +1159,12 @@
 					type="button"
 					class="cursor-pointer border border-green px-3 py-1.5 font-mono text-xs text-green transition-colors hover:bg-green hover:text-bg-dark"
 					onclick={() => {
-						showInvoiceForm = !showInvoiceForm;
+						if (showInvoiceForm) {
+							showInvoiceForm = false;
+							stopEditInvoice();
+						} else {
+							showInvoiceForm = true;
+						}
 						invoiceError = '';
 						invoiceSuccess = '';
 					}}
@@ -855,6 +1175,9 @@
 
 			{#if invoiceSuccess}
 				<p class="font-mono text-xs text-green">{invoiceSuccess}</p>
+			{/if}
+			{#if invoiceError && !showInvoiceForm}
+				<p class="font-mono text-xs text-red">{invoiceError}</p>
 			{/if}
 
 			{#if invoices.data && invoices.data.length > 0}
@@ -944,11 +1267,24 @@
 								<!-- Download -->
 								<button
 									type="button"
-									class="cursor-copy border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary"
+									class="cursor-copy border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary disabled:cursor-wait disabled:opacity-50"
 									title="download PDF"
+									disabled={downloadingInvoiceIds.has(invRecord._id)}
 									onclick={() => redownloadInvoice(invRecord, dlTheme)}
 								>
-									download
+									{downloadingInvoiceIds.has(invRecord._id)
+										? 'generating...'
+										: 'download'}
+								</button>
+
+								<!-- Edit -->
+								<button
+									type="button"
+									class="cursor-pointer border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-primary hover:text-primary"
+									title="edit this invoice"
+									onclick={() => startEditInvoice(invRecord)}
+								>
+									edit
 								</button>
 
 								<!-- Follow-up -->
@@ -959,6 +1295,16 @@
 									onclick={() => prefillFromInvoice(invRecord)}
 								>
 									follow-up
+								</button>
+
+								<!-- Delete -->
+								<button
+									type="button"
+									class="cursor-pointer border border-border px-2 py-0.5 font-mono text-xs text-fg-muted transition-colors hover:border-red hover:text-red"
+									title="delete this invoice"
+									onclick={() => handleDeleteInvoice(invRecord)}
+								>
+									delete
 								</button>
 							</div>
 						</div>
@@ -974,7 +1320,11 @@
 		<!-- ─── Invoice creation form ────────────────────────────── -->
 		{#if showInvoiceForm}
 			<section class="flex flex-col gap-4 border border-border p-4">
-				<h2 class="font-mono text-sm font-bold text-fg-dark">-- new invoice</h2>
+				<h2 class="font-mono text-sm font-bold text-fg-dark">
+					{editingInvoice
+						? `-- edit invoice ${editingInvoice.invoiceNumber}`
+						: '-- new invoice'}
+				</h2>
 
 				<!-- Invoice number + PDF theme -->
 				<div class="flex flex-wrap items-end gap-3">
@@ -1168,8 +1518,60 @@
 
 				<!-- Line items preview -->
 				<div class="flex flex-col gap-4">
-					<!-- Session-based items -->
-					{#if computedLineItems.length > 0}
+					<!-- Session-based items (editable when editing an invoice) -->
+					{#if editingInvoice}
+						{#if editSessionItems.length > 0}
+							<div class="flex flex-col gap-2">
+								<span class="font-mono text-xs text-fg-muted">
+									session items (amount = hours &times; rate)
+								</span>
+								<div class="border border-border">
+									<!-- Header -->
+									<div
+										class="flex items-center gap-2 border-b border-border bg-surface-2 px-3 py-1.5 font-mono text-xs text-fg-muted"
+									>
+										<span class="flex-1">project</span>
+										<span class="w-16 text-right">hours</span>
+										<span class="w-20 text-right">amount</span>
+										<span class="w-8"></span>
+									</div>
+									<!-- Editable rows -->
+									{#each editSessionItems as item, i (i)}
+										{@const lineAmount =
+											Math.round(item.hours * invHourlyRate * 100) / 100}
+										<div
+											class="flex items-center gap-2 border-b border-border px-3 py-1.5 font-mono text-sm last:border-b-0"
+										>
+											<input
+												type="text"
+												bind:value={item.label}
+												placeholder="project name..."
+												class="flex-1 border-none bg-transparent p-0 font-mono text-sm text-fg placeholder:text-fg-muted/50 focus:ring-0"
+											/>
+											<input
+												type="number"
+												bind:value={item.hours}
+												min="0"
+												step="0.01"
+												class="w-16 border-none bg-transparent p-0 text-right font-mono text-sm text-fg-muted focus:ring-0"
+											/>
+											<span class="w-20 text-right text-green">
+												{lineAmount.toFixed(2)}
+											</span>
+											<button
+												type="button"
+												class="w-8 text-center font-mono text-fg-muted transition-colors hover:text-red"
+												onclick={() => editSessionItems.splice(i, 1)}
+												title="remove item"
+											>
+												×
+											</button>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{:else if computedLineItems.length > 0}
 						<div class="flex flex-col gap-2">
 							<span class="font-mono text-xs text-fg-muted">
 								session items (auto-grouped by project tag)
@@ -1313,11 +1715,32 @@
 					type="button"
 					class="cursor-copy border border-green px-4 py-2 font-mono text-sm text-green transition-colors hover:bg-green hover:text-bg-dark disabled:cursor-wait disabled:opacity-50"
 					disabled={invoiceSaving}
-					onclick={handleCreateInvoice}
+					onclick={editingInvoice ? handleUpdateInvoice : handleCreateInvoice}
 				>
-					{invoiceSaving ? 'creating...' : ':w create & download'}
+					{invoiceSaving
+						? 'saving...'
+						: editingInvoice
+							? ':w save changes'
+							: ':w create & download'}
 				</button>
 			</section>
 		{/if}
 	{/if}
 </div>
+
+<ConfirmDialog
+	open={showDeleteConfirm}
+	message={`delete invoice ${deleteTarget?.invoiceNumber ?? ''}? this cannot be undone`}
+	onconfirm={confirmDeleteInvoice}
+	oncancel={() => {
+		showDeleteConfirm = false;
+		deleteTarget = null;
+	}}
+/>
+
+<ConfirmDialog
+	open={showUpdateConfirm}
+	message={`overwrite invoice ${editingInvoice?.invoiceNumber ?? ''} with these changes?`}
+	onconfirm={confirmUpdateInvoice}
+	oncancel={() => (showUpdateConfirm = false)}
+/>

@@ -2,17 +2,6 @@
 @plugin '@tailwindcss/forms';
 @plugin '@tailwindcss/typography';
 
-/* Fonts — Iosevka for code/mono, Commit Mono for UI */
-@import '@fontsource/iosevka/400.css';
-@import '@fontsource/iosevka/400-italic.css';
-@import '@fontsource/iosevka/500.css';
-@import '@fontsource/iosevka/600.css';
-@import '@fontsource/iosevka/700.css';
-@import '@fontsource/commit-mono/400.css';
-@import '@fontsource/commit-mono/400-italic.css';
-@import '@fontsource/commit-mono/500.css';
-@import '@fontsource/commit-mono/700.css';
-
 /*
  * Tokyo Night color scheme
  * Reference: https://github.com/enkia/tokyo-night-vscode-theme

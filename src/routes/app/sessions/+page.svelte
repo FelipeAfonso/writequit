@@ -6,6 +6,11 @@
 	import { isEditableTarget } from '$lib/utils/keys';
 	import { sortTags } from '$lib/utils/tags';
 	import { commandPalette } from '$lib/stores/commandPalette.svelte';
+	import {
+		ACTIVE_SESSION_CTX,
+		type LiveQueryState,
+		type ActiveSession
+	} from '$lib/utils/appContext';
 	import SessionCard from '$lib/components/sessions/SessionCard.svelte';
 	import TagFilter from '$lib/components/tags/TagFilter.svelte';
 	import TagBadge from '$lib/components/tags/TagBadge.svelte';
@@ -60,10 +65,9 @@
 		initialData: data.preloaded?.tags
 	}));
 
-	// Active session query
-	const activeSession = useQuery(api.sessions.active, {}, () => ({
-		initialData: data.preloaded?.activeSession
-	}));
+	// Active session (shared live layout subscription)
+	const activeSession =
+		getContext<LiveQueryState<ActiveSession>>(ACTIVE_SESSION_CTX);
 
 	let sortedTags = $derived(allTags.data ? sortTags(allTags.data) : []);
 
@@ -137,6 +141,13 @@
 
 	// Flat list of all sessions for keyboard nav
 	let flatSessions = $derived(grouped.flatMap((g) => g.sessions));
+	let flatIndexById = $derived.by(() => {
+		const map = new SvelteMap<string, number>();
+		for (let i = 0; i < flatSessions.length; i++) {
+			map.set(flatSessions[i]._id, i);
+		}
+		return map;
+	});
 
 	// Two-key sequence tracking (for gg, dd, t N)
 	let lastKey = $state('');
@@ -569,8 +580,6 @@
 			to track time.
 		</div>
 	{:else}
-		{@const getFlatIdx = (session: SessionData) =>
-			flatSessions.indexOf(session)}
 		<div class="flex flex-col gap-4">
 			{#each grouped as group (group.date)}
 				<!-- Day header -->
@@ -586,7 +595,7 @@
 				<!-- Sessions in this day -->
 				<div class="flex flex-col gap-1">
 					{#each group.sessions as session (session._id)}
-						{@const flatIdx = getFlatIdx(session)}
+						{@const flatIdx = flatIndexById.get(session._id) ?? -1}
 						<div class="relative">
 							<SessionCard
 								{session}

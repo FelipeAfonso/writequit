@@ -7,15 +7,14 @@ export const load: PageServerLoad = async ({ locals }) => {
 	if (!client) return { preloaded: {} };
 
 	try {
-		const [user, settings, invoices, nextInvoiceNumber] = await Promise.all([
+		const [user, invoices, nextInvoiceNumber] = await Promise.all([
 			client.query(api.users.currentUser),
-			client.query(api.users.getSettings),
 			client.query(api.invoices.list),
 			client.query(api.invoices.getNextNumber)
 		]);
 
 		return {
-			preloaded: { user, settings, invoices, nextInvoiceNumber }
+			preloaded: { user, invoices, nextInvoiceNumber }
 		};
 	} catch {
 		return { preloaded: {} };

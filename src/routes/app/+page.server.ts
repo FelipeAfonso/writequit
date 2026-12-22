@@ -15,6 +15,23 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	}
 
 	try {
+		if (searchQuery) {
+			// When searching, fetch tags and search results in parallel and
+			// skip the paginated task list since it isn't rendered.
+			const [tags, searchResults] = await Promise.all([
+				client.query(api.tags.list),
+				client.query(api.tasks.search, {
+					query: searchQuery
+				})
+			]);
+
+			return {
+				preloaded: { tags, tasks: undefined },
+				searchQuery,
+				searchResults
+			};
+		}
+
 		// Preload tags and the first page of tasks in parallel.
 		// Tasks are preloaded with no status filter ("all" view) since the
 		// user's active filter lives in localStorage and isn't available
@@ -23,24 +40,14 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		const [tags, tasksPage] = await Promise.all([
 			client.query(api.tags.list),
 			client.query(api.tasks.listPaginated, {
-				paginationOpts: { numItems: 10, cursor: null, id: 0 }
+				paginationOpts: { numItems: 25, cursor: null, id: 0 }
 			})
 		]);
-
-		// When a search query is present, fetch results server-side using
-		// Convex full-text search. This avoids loading search results into
-		// a reactive client subscription.
-		let searchResults = null;
-		if (searchQuery) {
-			searchResults = await client.query(api.tasks.search, {
-				query: searchQuery
-			});
-		}
 
 		return {
 			preloaded: { tags, tasks: tasksPage.page },
 			searchQuery,
-			searchResults
+			searchResults: null
 		};
 	} catch (err) {
 		console.error('SSR preload failed:', err);

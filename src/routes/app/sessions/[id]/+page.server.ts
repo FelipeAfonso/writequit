@@ -7,15 +7,12 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	if (!client) return { preloaded: {} };
 
 	try {
-		const [session, tasks] = await Promise.all([
-			client.query(api.sessions.get, {
-				id: params.id as never
-			}),
-			client.query(api.tasks.list, {})
-		]);
+		const session = await client.query(api.sessions.get, {
+			id: params.id as never
+		});
 
 		return {
-			preloaded: { session, tasks }
+			preloaded: { session }
 		};
 	} catch {
 		return { preloaded: {} };

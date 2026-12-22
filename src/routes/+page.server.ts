@@ -2,6 +2,6 @@ import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => {
 	return {
-		isLoggedIn: locals.auth !== null
+		isLoggedIn: locals.hasSession
 	};
 };

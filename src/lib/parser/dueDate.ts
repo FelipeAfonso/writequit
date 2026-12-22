@@ -1,5 +1,9 @@
 import { isWhitespace, isDigit, toLower, readWhile } from './scanner.js';
-import { getLocalMidnight, getMidnightForDate } from '../utils/datetime.js';
+import {
+	getLocalMidnight,
+	getMidnightForDate,
+	getWeekdayInTz
+} from '../utils/datetime.js';
 
 /**
  * Extract a due date from a markdown string.
@@ -220,16 +224,7 @@ function nextDayOfWeek(
 	targetDay: number,
 	tz: string
 ): number {
-	const currentDay = new Date(todayMidnight).getUTCDay();
-	// todayMidnight is local midnight expressed as UTC ms — we need the
-	// local day-of-week, not the UTC one. Use getPartsInTz logic instead.
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: tz,
-		weekday: 'short'
-	});
-	const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-	const localDay = dayNames.indexOf(fmt.format(new Date(todayMidnight)));
-	const day = localDay >= 0 ? localDay : currentDay;
+	const day = getWeekdayInTz(todayMidnight, tz);
 
 	let daysAhead = targetDay - day;
 	if (daysAhead <= 0) daysAhead += 7;

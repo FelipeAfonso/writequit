@@ -15,16 +15,16 @@ Terminal-style interface. Vim keybindings. Markdown tasks. No fluff.
 
 ## Tech Stack
 
-| Layer | Technology |
-|-------|------------|
-| Frontend | SvelteKit 5 + Svelte 5 (runes) |
-| Styling | Tailwind CSS 4 |
-| Backend | [Convex](https://convex.dev) (real-time BaaS) |
-| Editor | CodeMirror 6 (with Vim mode) |
-| Auth | [WorkOS](https://workos.com) AuthKit |
-| PDF | jsPDF |
-| Markdown | marked + shiki |
-| Deployment | Vercel |
+| Layer      | Technology                                    |
+| ---------- | --------------------------------------------- |
+| Frontend   | SvelteKit 5 + Svelte 5 (runes)                |
+| Styling    | Tailwind CSS 4                                |
+| Backend    | [Convex](https://convex.dev) (real-time BaaS) |
+| Editor     | CodeMirror 6 (with Vim mode)                  |
+| Auth       | [WorkOS](https://workos.com) AuthKit          |
+| PDF        | jsPDF                                         |
+| Markdown   | marked + shiki                                |
+| Deployment | Vercel                                        |
 
 ## Getting Started
 
@@ -54,6 +54,9 @@ bun install
 ```sh
 PUBLIC_CONVEX_URL=https://your-deployment.convex.cloud
 PUBLIC_WORKOS_CLIENT_ID=your_workos_client_id
+WORKOS_API_KEY=your_workos_api_key
+# Encrypts the session cookie, 32+ characters: openssl rand -base64 32
+WORKOS_COOKIE_PASSWORD=your_cookie_password
 ```
 
 4. Set up Convex environment variables (in the Convex dashboard):

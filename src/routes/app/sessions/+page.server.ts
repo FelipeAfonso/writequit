@@ -8,25 +8,17 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 	try {
 		// Core queries: sessions and tags are required for the page.
-		// Default: fetch with no date filter (same as 'week' default,
-		// but we can't compute the timezone-aware range on the server
-		// without knowing the user's timezone. Fetch all and let the
-		// client re-subscribe with the correct date range args.)
+		// Bound preloaded sessions to the last 8 days (covers 'week' across all
+		// timezones) instead of fetching all-time history on SSR.
 		const [sessions, tags] = await Promise.all([
-			client.query(api.sessions.list, {}),
+			client.query(api.sessions.list, {
+				startAfter: Date.now() - 8 * 86_400_000
+			}),
 			client.query(api.tags.list)
 		]);
 
-		// Active session is ancillary — a failure shouldn't lose sessions/tags.
-		let activeSession;
-		try {
-			activeSession = await client.query(api.sessions.active);
-		} catch (err) {
-			console.error('Active session preload failed:', err);
-		}
-
 		return {
-			preloaded: { sessions, tags, activeSession }
+			preloaded: { sessions, tags }
 		};
 	} catch (err) {
 		console.error('Sessions preload failed:', err);
