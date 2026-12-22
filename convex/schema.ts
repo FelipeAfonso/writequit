@@ -98,8 +98,8 @@ export default defineSchema({
 		status: v.union(v.literal('inbox'), v.literal('active'), v.literal('done')),
 		/**
 		 * Numeric sort key derived from status: active=0, inbox=1, done=2.
-		 * Kept in sync by mutations. Used by the `by_userId_statusPriority`
-		 * index so paginated queries can sort by status before pagination.
+		 * Kept in sync by mutations. No query reads it (or its index) anymore:
+		 * `tasks.listPaginated` pages by `by_userId_status_completedAt`.
 		 */
 		statusPriority: v.optional(v.number()),
 		/** References to tag documents. */
@@ -119,6 +119,7 @@ export default defineSchema({
 		.index('by_userId', ['userId'])
 		.index('by_status_userId', ['status', 'userId'])
 		.index('by_userId_statusPriority', ['userId', 'statusPriority'])
+		.index('by_userId_status_completedAt', ['userId', 'status', 'completedAt'])
 		.index('by_dueDate', ['dueDate'])
 		.searchIndex('search_content', {
 			searchField: 'rawContent',
